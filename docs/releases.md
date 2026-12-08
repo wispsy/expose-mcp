@@ -34,3 +34,8 @@ The script binds an ephemeral IPv4 loopback listener and invokes the official MC
 conformance CLI at a pinned version using synthetic data. It covers selected
 scenarios for both revisions. The full requirements suite includes features
 outside this package's qualified profile.
+
+The published 0.1.0 release used 15 selected scenarios. The post-release
+harness also covers all 25 checks in the official 2026-07-28
+`server-stateless` scenario, with separate SSE fixtures for missing capabilities,
+client input and per-request log delivery.
