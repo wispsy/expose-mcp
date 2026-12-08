@@ -62,8 +62,8 @@ legacy session, modern stateless, JSON and SSE exchanges against the Python
 reference server. The bundled ASGI server uses stateless JSON by default and
 can stream request-scoped progress and logging over SSE. The optional OAuth
 profile qualifies protected-resource and public-client flows with synthetic
-exchanges. Live provider qualification, long-lived subscription streams and
-resumable legacy sessions remain separate work. Keep the transport behind a loopback
+exchanges. Live identity-provider qualification and resumable legacy sessions
+remain separate work. Keep the transport behind a loopback
 listener. Treat headers as untrusted input in application policies.
 
 ## Application capabilities
@@ -75,7 +75,7 @@ listener. Treat headers as untrusted input in application policies.
 | Prompt list/get and argument completion | Reference SDK stdio | Reference SDK stdio |
 | Paginated registrations | Reference SDK stdio | Reference SDK stdio |
 | Progress | In-process framed exchange and reference SDK over SSE | In-process framed exchange and reference SDK over SSE |
-| Resource updates and list-change notifications | Opt-in on framed stream connections | Modern subscription streams pending |
+| Resource updates and list-change notifications | Opt-in on framed stream connections | Opt-in filtered subscriptions over stdio and SSE |
 | Structured logging notifications | Opt-in connection threshold | Opt-in request threshold on framed streams; feature deprecated |
 | Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | HMAC-bound multi-round interaction over framed streams and authorized HTTP |
 | OAuth and authorized remote hosting | Protected resource and public-client flow tested with synthetic exchanges | Same authorization profile |
@@ -105,3 +105,13 @@ must return an `HTTPGrant` with an authenticated principal to use continuations.
 Use the same signing key across replicas that process retries. Keep secrets out
 of the state payload. An application issuing a one-time authorization must
 enforce single use itself.
+
+Enable `modern_subscriptions=True` to accept 2026-07-28 `subscriptions/listen`
+over stdio or an SSE-enabled HTTP app. The server acknowledges the supported
+filter before sending updates and stamps each event with the originating
+request ID. An explicit `authorize_subscription` policy is required in both
+revisions before delivering resource updates. The application publishes
+invalidations through its server instance. The in-process queue coalesces
+repeated invalidations, and a finite subscription lifetime bounds authorizer
+reuse and slow consumers. Call `close_subscriptions()` to finish active
+modern streams gracefully.

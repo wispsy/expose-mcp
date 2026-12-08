@@ -216,9 +216,11 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
         response_headers: Sequence[tuple[bytes, bytes]] = ()
         try:
             try:
-                async with asyncio.timeout(self.request_timeout):
+                async with asyncio.timeout(self.request_timeout) as deadline:
                     outcome = await self._exchange(scope, receive)
                     if isinstance(outcome, _StreamPlan):
+                        if outcome.request.method == "subscriptions/listen" and self.server.subscription_lifetime:
+                            deadline.reschedule(asyncio.get_running_loop().time() + self.server.subscription_lifetime + 5)
                         writer = EventWriter(send, self.max_response_body_size)
                         await self._stream(outcome, writer, receive, send)
                         return
