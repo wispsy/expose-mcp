@@ -75,7 +75,7 @@ listener. Treat headers as untrusted input in application policies.
 | Progress | In-process framed exchange and reference SDK over SSE | In-process framed exchange and reference SDK over SSE |
 | Resource updates and list-change notifications | Opt-in on framed stream connections | Modern subscription streams pending |
 | Structured logging notifications | Opt-in connection threshold | Opt-in request threshold on framed streams; feature deprecated |
-| Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | Multi-round-trip support pending |
+| Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | HMAC-bound multi-round interaction over framed streams and authorized HTTP |
 | OAuth and authorized remote hosting | Pending | Pending |
 
 On 2025-11-25 stdio and in-process connections, an application can opt into
@@ -94,3 +94,12 @@ Each connection subscribes independently and its selections are released on
 disconnect. Set `stream_logging=True` to opt into structured logs. A legacy
 client selects a connection threshold, and a modern client opts in separately
 on each request using MCP metadata. These hooks are scoped to framed streams.
+
+In MCP 2026-07-28, a tool, prompt or resource can return `InputRequired`. The
+client may supply application-approved inputs through `ClientInputHandlers`
+and retry with an opaque state token. The server verifies a five-minute HMAC
+token against the original method, arguments, and principal. HTTP deployments
+must return an `HTTPGrant` with an authenticated principal to use continuations.
+Use the same signing key across replicas that process retries. Keep secrets out
+of the state payload. An application issuing a one-time authorization must
+enforce single use itself.
