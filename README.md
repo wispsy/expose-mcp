@@ -69,8 +69,8 @@ needed. With the default empty allowlist, requests with an Origin are rejected.
 The server returns JSON by default. Set `stream_responses=True` to use SSE for
 request-scoped progress and opted-in logging. Both profiles use bounded, independent requests
 for both revisions. This profile is for local hosts with application-owned
-authorization. Hosted OAuth, long-lived streams and stateful legacy sessions remain
-separate compatibility work.
+authorization. Modern subscriptions can opt into long-lived SSE streams. The local profile
+keeps authorization application-owned.
 
 For an application in the same event loop, `async with Client.local(server) as
 client` opens a bounded in-process connection. It exercises the same request

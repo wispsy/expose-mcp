@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from math import isfinite
 from secrets import token_urlsafe
 
 from .content import RESOURCE_NOT_FOUND, Content, Prompt, Resource, ResourceTemplate
@@ -22,9 +23,11 @@ from .rpc import (
     JSONObject, JSONValue, Notification, RPCError, Request, RequestID, is_request_id,
 )
 from .stdio import DEFAULT_MAX_FRAME, system_channel
+from .subscriptions import SubscriptionHub
 from .tools import Tool
 
 Notify = Callable[[str, JSONObject], Awaitable[None]]
+AuthorizeSubscription = Callable[["RequestContext", str], bool | Awaitable[bool]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +97,9 @@ class Server:
         instructions: str | None = None, resources: Iterable[Resource] = (),
         resource_templates: Iterable[ResourceTemplate] = (), prompts: Iterable[Prompt] = (),
         page_size: int = 100, legacy_notifications: bool = False, stream_logging: bool = False,
-        continuation_key: bytes | None = None,
+        continuation_key: bytes | None = None, modern_subscriptions: bool = False,
+        authorize_subscription: AuthorizeSubscription | None = None,
+        subscription_limit: int = 8, subscription_lifetime: float = 60,
     ) -> None:
         if not name or not version:
             raise ValueError("Server name and version are required.")
@@ -106,6 +111,13 @@ class Server:
         self._pagination = Pagination(page_size)
         self._legacy_notifications = legacy_notifications
         self._stream_logging = stream_logging
+        if type(subscription_limit) is not int or not 1 <= subscription_limit <= 64:
+            raise ValueError("subscription_limit must be between 1 and 64.")
+        if (type(subscription_lifetime) not in (int, float) or not isfinite(subscription_lifetime)
+                or not 0 < subscription_lifetime <= 3600):
+            raise ValueError("subscription_lifetime must be finite and between 0 and 3600 seconds.")
+        self._authorize_subscription = authorize_subscription
+        self._subscriptions = SubscriptionHub(subscription_limit, subscription_lifetime) if modern_subscriptions else None
         self._legacy_connections: set[_Connection] = set()
         self._tools = self._collect_tools(tools)
 
@@ -122,12 +134,13 @@ class Server:
         capabilities = self._content.capabilities()
         if self._tools:
             capabilities["tools"] = {}
-        if stream_revision == LEGACY and self._legacy_notifications:
+        if ((stream_revision == LEGACY and self._legacy_notifications)
+                or (stream_revision == MODERN and self._subscriptions is not None)):
             for name in ("tools", "resources", "prompts"):
                 capability = capabilities.get(name)
                 if isinstance(capability, dict):
                     capability["listChanged"] = True
-                    if name == "resources":
+                    if name == "resources" and self._authorize_subscription is not None:
                         capability["subscribe"] = True
         if stream_revision is not None and self._stream_logging:
             capabilities["logging"] = {}
@@ -146,6 +159,51 @@ class Server:
             )
             await asyncio.gather(*(deliver(state) for state in targets))
 
+    async def _publish_change(self, method: str, params: JSONObject | None = None, *, uri: str | None = None) -> None:
+        if self._subscriptions is not None:
+            self._subscriptions.publish(method, params or {}, uri)
+        await self._notify_legacy(method, params, uri=uri)
+
+    async def can_subscribe(self, context: RequestContext, uri: str) -> bool:
+        if self._authorize_subscription is None or self._content.reader(uri) is None:
+            return False
+        allowed = self._authorize_subscription(replace(context, notify=None), uri)
+        if inspect.isawaitable(allowed):
+            allowed = await allowed
+        return allowed is True
+
+    @property
+    def subscription_lifetime(self) -> float:
+        return self._subscriptions.lifetime if self._subscriptions else 0
+
+    def close_subscriptions(self) -> None:
+        """Close active modern subscriptions with a graceful final result."""
+        if self._subscriptions is not None:
+            self._subscriptions.close()
+
+    async def _subscribe(self, context: RequestContext, params: JSONObject) -> JSONObject:
+        assert self._subscriptions is not None
+        requested = params.get("notifications")
+        if not isinstance(requested, dict):
+            raise RPCError(INVALID_PARAMS, "A subscription filter object is required.")
+        honored: JSONObject = {}
+        supported = self.capabilities(stream_revision=MODERN)
+        for field, capability in (
+            ("toolsListChanged", "tools"), ("resourcesListChanged", "resources"), ("promptsListChanged", "prompts"),
+        ):
+            if field in requested and type(requested[field]) is not bool:
+                raise RPCError(INVALID_PARAMS, "List change subscription filters must be boolean.")
+            if requested.get(field) is True and capability in supported:
+                honored[field] = True
+        uris = requested.get("resourceSubscriptions", [])
+        if (not isinstance(uris, list) or len(uris) > 128
+                or any(not isinstance(uri, str) for uri in uris)):
+            raise RPCError(INVALID_PARAMS, "Resource subscriptions must contain at most 128 URI strings.")
+        allowed = [uri for uri in dict.fromkeys(uris) if await self.can_subscribe(context, uri)]
+        if allowed:
+            honored["resourceSubscriptions"] = allowed
+        return await self._subscriptions.listen(context, honored, frozenset(allowed))
+
     async def replace_tools(self, tools: Iterable[Tool]) -> None:
         """Replace the selected tools and invalidate existing list cursors."""
         definitions = self._collect_tools(tools)
@@ -153,7 +211,7 @@ class Server:
         self._tools = definitions
         self._pagination = Pagination(self._pagination.page_size)
         if had_tools:
-            await self._notify_legacy("notifications/tools/list_changed")
+            await self._publish_change("notifications/tools/list_changed")
 
     async def replace_content(
         self, *, resources: Iterable[Resource] = (), resource_templates: Iterable[ResourceTemplate] = (),
@@ -166,20 +224,22 @@ class Server:
             state: {uri for uri in state.subscriptions if content.reader(uri) is not None}
             for state in self._legacy_connections
         }
+        if self._subscriptions is not None:
+            self._subscriptions.retain_resources(lambda uri: content.reader(uri) is not None)
         self._content = content
         self._pagination = Pagination(self._pagination.page_size)
         for state, subscriptions in retained.items():
             state.subscriptions = subscriptions
         if previous.resources or previous.templates:
-            await self._notify_legacy("notifications/resources/list_changed")
+            await self._publish_change("notifications/resources/list_changed")
         if previous.prompts:
-            await self._notify_legacy("notifications/prompts/list_changed")
+            await self._publish_change("notifications/prompts/list_changed")
 
     async def resource_updated(self, uri: str) -> None:
         """Notify legacy streams subscribed to an explicitly registered resource."""
         if self._content.reader(uri) is None:
             raise ValueError("Unknown resource URI.")
-        await self._notify_legacy("notifications/resources/updated", {"uri": uri}, uri=uri)
+        await self._publish_change("notifications/resources/updated", {"uri": uri}, uri=uri)
 
     def tool_routing(self, name: str) -> tuple[RoutingField, ...]:
         tool = self._tools.get(name)
@@ -208,6 +268,10 @@ class Server:
                 raise RPCError(INVALID_PARAMS, "A verified continuation principal is required.")
             state, responses = self._continuation.resume(request, context.principal)
             context = replace(context, request_state=state, input_responses=responses)
+        if method == "subscriptions/listen" and context.revision == MODERN:
+            if context.notify is None or self._subscriptions is None:
+                raise RPCError(METHOD_NOT_FOUND, "Modern subscription streams are disabled.")
+            return self._complete(await self._subscribe(context, params), cache=False)
         if method == "ping" and context.revision == LEGACY:
             return {}
         if method == "server/discover" and context.revision == MODERN:
@@ -341,7 +405,9 @@ class _Connection:
             if self.server._legacy_notifications:
                 self.server._legacy_connections.add(self)
 
-    def _legacy_control(self, method: str, params: JSONObject) -> JSONObject | None:
+    async def _legacy_control(
+        self, method: str, params: JSONObject, context: RequestContext,
+    ) -> JSONObject | None:
         if self.server._stream_logging and method == "logging/setLevel":
             level = params.get("level")
             if not isinstance(level, str) or level not in LOG_LEVELS:
@@ -355,8 +421,8 @@ class _Connection:
             if method == "resources/unsubscribe":
                 self.subscriptions.discard(uri)
             else:
-                if self.server._content.reader(uri) is None:
-                    raise RPCError(RESOURCE_NOT_FOUND, "Unknown resource URI.", {"uri": uri})
+                if not await self.server.can_subscribe(context, uri):
+                    raise RPCError(RESOURCE_NOT_FOUND, "Resource is unavailable for subscription.", {"uri": uri})
                 if len(self.subscriptions) >= 128 and uri not in self.subscriptions:
                     raise RPCError(INVALID_PARAMS, "Resource subscription capacity exceeded.")
                 self.subscriptions.add(uri)
@@ -384,13 +450,14 @@ class _Connection:
         else:
             if not self.ready and message.method != "ping":
                 raise RPCError(INVALID_REQUEST, "Initialize the MCP connection first.")
-            controlled = self._legacy_control(message.method, params) if self.ready else None
-            if controlled is not None:
-                return controlled
             context = RequestContext(
                 message.id, LEGACY, deepcopy(self.client_capabilities), deepcopy(self.client_info),
                 meta if isinstance(meta, dict) else {}, notify, self.peer, self.log_level,
             )
+            if self.ready:
+                controlled = await self._legacy_control(message.method, params, context)
+                if controlled is not None:
+                    return controlled
         return await self.server.dispatch(message, context)
 
 
