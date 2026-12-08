@@ -66,9 +66,10 @@ receives the method, path, peer address and headers, and must return exactly
 `True` for each allowed request. Configure exact allowed browser origins when
 needed. With the default empty allowlist, requests with an Origin are rejected.
 
-The server returns JSON for MCP POSTs and uses bounded, independent requests
+The server returns JSON by default. Set `stream_responses=True` to use SSE for
+request-scoped progress and opted-in logging. Both profiles use bounded, independent requests
 for both revisions. This profile is for local hosts with application-owned
-authorization. Hosted OAuth, SSE responses and stateful legacy sessions remain
+authorization. Hosted OAuth, long-lived streams and stateful legacy sessions remain
 separate compatibility work.
 
 For an application in the same event loop, `async with Client.local(server) as

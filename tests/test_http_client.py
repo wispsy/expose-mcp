@@ -119,3 +119,51 @@ class HTTPClientTests(unittest.IsolatedAsyncioTestCase):
             reply = await client.call_tool("echo", {"route": "世界"})
             self.assertEqual(reply["structuredContent"], {"route": "世界"})
             await connection.aclose()
+
+    @unittest.skipUnless(importlib.util.find_spec("mcp"), "Install the interoperability HTTP harness")
+    async def test_sse_server_streams_request_scoped_progress_to_reference_client(self):
+        from httpx2 import ASGITransport, AsyncClient
+        from mcp import Client as ReferenceClient
+        from mcp.client.streamable_http import streamable_http_client
+
+        events = []
+
+        async def progress(value, total, _message):
+            events.append((value, total))
+
+        async def handler(context, _arguments):
+            await context.progress(1, total=2)
+            await context.progress(2, total=2)
+            return ToolResult.structured({"done": True})
+
+        tool = Tool("progress", handler, {"type": "object"})
+        app = HTTPApp(Server("stream", version="1", tools=[tool]), authorize=authorize, stream_responses=True)
+        for mode in ("legacy", "auto"):
+            with self.subTest(mode=mode):
+                events.clear()
+                async with AsyncClient(transport=ASGITransport(app)) as http:
+                    transport = streamable_http_client("http://127.0.0.1:8000/mcp", http_client=http)
+                    async with ReferenceClient(transport, mode=mode, read_timeout_seconds=3) as client:
+                        result = await client.call_tool("progress", progress_callback=progress)
+                        self.assertEqual(result.structured_content, {"done": True})
+                self.assertEqual(events, [(1, 2), (2, 2)])
+
+    @unittest.skipUnless(importlib.util.find_spec("mcp"), "Install the interoperability HTTP harness")
+    async def test_sse_server_preserves_protocol_errors_before_first_event(self):
+        def handler(_context, _arguments):
+            return ToolResult.structured({})
+
+        app = HTTPApp(
+            Server("stream", version="1", tools=[Tool("available", handler, {"type": "object"})]),
+            authorize=authorize, stream_responses=True,
+        )
+        async with exchange_for(app) as exchange:
+            connection = HTTPConnection("http://127.0.0.1:8000/mcp", exchange)
+            client = Client(connection)
+            try:
+                await client.initialize(timeout=3)
+                with self.assertRaises(RPCError) as caught:
+                    await client.request("removed/method", timeout=3)
+                self.assertEqual(caught.exception.code, -32601)
+            finally:
+                await connection.aclose()

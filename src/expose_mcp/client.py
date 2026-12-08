@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from .continuation import INPUT_METHODS
 from .http_client import HTTPConnection
 from .interaction import CLIENT_METHODS, ClientInputHandlers
 from .local import connect_local
@@ -81,7 +83,7 @@ class Client:
             raise ValueError("Request metadata must be an object.")
         return {**params, "_meta": {
             **meta, PROTOCOL_VERSION: MODERN, CLIENT_INFO: self.identity,
-            CLIENT_CAPABILITIES: self.capabilities,
+            CLIENT_CAPABILITIES: {**self.capabilities, **self.input_handlers.capabilities()},
         }}
 
     async def request(
@@ -90,9 +92,40 @@ class Client:
         if self.protocol_version is None:
             raise RuntimeError("Initialize the MCP client first.")
         body = params or {}
-        if self.protocol_version == MODERN:
-            body = self._modern_params(body)
-        return await self.peer.request(method, body, timeout=timeout)
+        if self.protocol_version != MODERN:
+            return await self.peer.request(method, body, timeout=timeout)
+        original = self._modern_params(body)
+        current = original
+        async with asyncio.timeout(timeout):
+            for attempt in range(11):
+                result = await self.peer.request(method, current, timeout=None)
+                if result.get("resultType") != "input_required":
+                    return result
+                if method not in INPUT_METHODS or attempt == 10:
+                    raise RPCError(INVALID_REQUEST, "Unexpected or excessive client input rounds.")
+                current = await self._input_round(original, result)
+        raise AssertionError("Input rounds must return or fail.")
+
+    async def _input_round(self, original: JSONObject, result: JSONObject) -> JSONObject:
+        inputs = result.get("inputRequests", {})
+        token = result.get("requestState")
+        if (not isinstance(inputs, dict) or len(inputs) > 32
+                or (token is not None and not isinstance(token, str)) or not (inputs or token)):
+            raise RPCError(INVALID_REQUEST, "Invalid request for client input.")
+        retry = {key: value for key, value in original.items() if key not in {"requestState", "inputResponses"}}
+        if token is not None:
+            retry["requestState"] = token
+        if inputs:
+            responses: JSONObject = {}
+            for key, entry in inputs.items():
+                if not isinstance(entry, dict) or not isinstance(entry.get("method"), str):
+                    raise RPCError(INVALID_REQUEST, "Unsupported client input request.")
+                params = entry.get("params", {})
+                if not isinstance(params, dict):
+                    raise RPCError(INVALID_REQUEST, "Invalid client input parameters.")
+                responses[key] = await self.input_handlers.handle(entry["method"], params)
+            retry["inputResponses"] = responses
+        return retry
 
     async def list_tools(self, *, cursor: str | None = None) -> JSONObject:
         return await self._list("tools/list", cursor)
