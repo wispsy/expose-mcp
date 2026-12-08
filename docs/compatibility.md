@@ -1,0 +1,42 @@
+# Protocol scope and ecosystem boundaries
+
+The Hidden Moves MCP adapter is distributed from the
+[Hidden Moves repository](https://github.com/wispsy/hidden-moves/tree/main/packages/hidden-moves-mcp).
+It currently uses MCP Python SDK 2.3 for typed tool descriptors and results,
+async handlers, stdio, and loopback Streamable HTTP. The HTTP integration
+exercises both legacy initialization and modern discovery. Migration must
+preserve explicit selection, aliases, annotations, argument validation,
+structured and text results, deadlines, authorization, and bounded requests.
+
+| MCP revision | Lifecycle | Target transports |
+| --- | --- | --- |
+| [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) | Initialize, initialized notification, connection-scoped request IDs | stdio and Streamable HTTP |
+| [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Per-request metadata and server discovery | stdio and Streamable HTTP |
+| [Earlier revisions](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema) | Revision-specific legacy negotiation | Evaluate against consumer and fixture evidence |
+
+These are implementation targets. Support requires an explicit version entry,
+validation against the dated schema, and interoperability evidence for the
+applicable capability and transport. Experimental extensions require opt-in
+registration and their own evidence. Keep version-specific behavior at the
+protocol boundary so new revisions can share application registrations.
+
+| Existing component | Ownership and reuse |
+| --- | --- |
+| expose-api | HTTP application routing and policies. Its Python 3.14 runtime floor makes it an optional integration for a Python 3.11 protocol core. |
+| expose-interface | Explicit registration of ordinary functions for a CLI. Its public design informs the MCP registration API. |
+| expose-protocol | macOS URL schemes and local app launching. MCP framing and version handling have a separate lifecycle. |
+| compose-application | Optional application composition. A composition profile can consume MCP without making it a core dependency. |
+| enforce-type | Compiled annotation validation and serialization on Python 3.14. Assess an optional bridge before adding overlapping model support. |
+| serve-asgi | Optional production ASGI host on Python 3.14. Keep the MCP app portable across compliant ASGI hosts. |
+| serve-gateway | Peer/session routing and resumable messaging. Use only when a deployment calls for a separate gateway. |
+| requ | Bounded buffered HTTP client. It fits JSON-response operations on Python 3.14. Streaming needs a separately qualified interface. |
+| apiconn | REST and GraphQL operation layer over requ. Its abstractions belong to application clients. |
+| sametime | Bounded synchronous thread concurrency. Connector lifecycle and cancellation use asyncio. |
+| hidden-moves | Owns plugin loading, explicit selection, neutral schema generation, and catalog invocation. The adapter consumes these contracts. |
+| hidden-moves-mcp | Maps selected catalog capabilities to MCP tools and supplies local host policy. |
+
+Protocol envelopes, request correlation, lifecycle, capability methods, and
+transport framing belong to Expose MCP. The application owns principals,
+authorization, tool selection, and execution effects. MCP HTTP authorization
+adds interoperable OAuth discovery and token requirements beyond a caller
+authorization callback. Reference SDKs are development-only.
