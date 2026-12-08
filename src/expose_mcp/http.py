@@ -162,7 +162,7 @@ def _allows_mcp(accept: str) -> bool:
 class HTTPApp:
     """A local MCP endpoint with independent authorization for every request.
 
-All requests are stateless. POST responses default to JSON and can opt into SSE.
+    All requests are stateless. POST responses default to JSON and can opt into SSE.
     Application code owns the supplied authorization policy.
     """
 
@@ -244,7 +244,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
     async def _exchange(self, scope: Scope, receive: Receive) -> tuple[int, bytes, bytes | None] | _StreamPlan:
         path = scope["path"]
         root = scope.get("root_path", "").rstrip("/")
-        if root and path.startswith(root + "/"):
+        if path != self.path and root and path.startswith(root + "/"):
             path = path[len(root):]
         if path != self.path:
             raise _HTTPError(404, "Unknown endpoint.")
