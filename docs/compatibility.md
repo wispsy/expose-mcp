@@ -56,9 +56,9 @@ on every request, validates loopback Host and the Origin allowlist, checks
 modern version and routing headers, and caps request bytes and concurrent
 dispatch. Client disconnect cancels the associated cooperative handler.
 
-This profile covers standard method and name routing headers. Custom parameter
-routing, SSE, hosted OAuth, stateful legacy sessions, and an Expose MCP HTTP
-client require separate qualification. Keep the transport behind a loopback
+This profile validates standard method and name routing headers and recognizes
+schema-defined `x-mcp-header` bindings for tools. SSE, hosted OAuth, stateful
+legacy sessions, and an Expose MCP HTTP client require separate qualification. Keep the transport behind a loopback
 listener. Treat headers as untrusted input in application policies.
 
 ## Application capabilities

@@ -7,10 +7,11 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import TYPE_CHECKING, get_args, get_origin, get_type_hints
 
+from .routing import RoutingField, routing_fields
 from .rpc import JSONObject, JSONValue
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ class Tool:
     description: str | None = None
     output_schema: JSONObject | None = None
     annotations: JSONObject | None = None
+    routing: tuple[RoutingField, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", self.name):
@@ -66,6 +68,7 @@ class Tool:
         object.__setattr__(self, "input_schema", deepcopy(self.input_schema))
         object.__setattr__(self, "output_schema", deepcopy(self.output_schema))
         object.__setattr__(self, "annotations", deepcopy(self.annotations))
+        object.__setattr__(self, "routing", routing_fields(self.input_schema))
 
     def wire(self) -> JSONObject:
         payload: JSONObject = {"name": self.name, "inputSchema": deepcopy(self.input_schema)}

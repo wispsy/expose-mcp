@@ -11,8 +11,9 @@ from .content import Content, Prompt, Resource, ResourceTemplate
 from .pagination import Pagination
 from .peer import Channel, Peer
 from .protocol import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, MODERN, PROTOCOL_VERSION, SERVER_INFO
+from .routing import RoutingField
 from .rpc import (
-    INVALID_PARAMS, INVALID_REQUEST, UNSUPPORTED_VERSION,
+    INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, MISSING_CLIENT_CAPABILITY, UNSUPPORTED_VERSION,
     JSONObject, Notification, RPCError, Request, RequestID, is_request_id,
 )
 from .stdio import DEFAULT_MAX_FRAME, system_channel
@@ -29,6 +30,17 @@ class RequestContext:
     client_info: JSONObject | None
     metadata: JSONObject
     notify: Notify | None = None
+
+    def require_client_capability(self, capability: str) -> JSONObject:
+        value = self.client_capabilities.get(capability)
+        if isinstance(value, dict):
+            return value
+        if self.revision == LEGACY:
+            raise RPCError(METHOD_NOT_FOUND, "The client did not offer the requested capability.")
+        raise RPCError(
+            MISSING_CLIENT_CAPABILITY, "The client did not offer the requested capability.",
+            {"requiredCapabilities": {capability: {}}},
+        )
 
     async def progress(self, progress: int | float, *, total: int | float | None = None) -> None:
         token = self.metadata.get("progressToken")
@@ -68,6 +80,10 @@ class Server:
             capabilities["tools"] = {}
         return capabilities
 
+    def tool_routing(self, name: str) -> tuple[RoutingField, ...]:
+        tool = self._tools.get(name)
+        return tool.routing if tool is not None else ()
+
     def _identity(self) -> JSONObject:
         return {"name": self.name, "version": self.version}
 
@@ -83,7 +99,7 @@ class Server:
         """Dispatch a validated request from any supported transport."""
         method = request.method
         params = request.params or {}
-        if method == "ping":
+        if method == "ping" and context.revision == LEGACY:
             return {}
         if method == "server/discover" and context.revision == MODERN:
             result: JSONObject = {

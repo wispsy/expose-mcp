@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -11,8 +10,9 @@ from math import isfinite
 from types import MappingProxyType
 from typing import Any
 
+from .routing import decode_header_value
 from .rpc import (
-    INTERNAL_ERROR, METHOD_NOT_FOUND, UNSUPPORTED_VERSION, Error, JSONObject,
+    INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, MISSING_CLIENT_CAPABILITY, Error, JSONObject,
     Notification, RPCError, Request, Result, encode, parse,
 )
 from .server import LEGACY, MODERN, PROTOCOL_VERSION, RequestContext, Server, legacy_metadata, modern_context
@@ -63,7 +63,11 @@ async def _respond(
 
 def _headers(scope: Scope) -> dict[str, str]:
     headers: dict[str, str] = {}
+    size = 0
     for key, value in scope["headers"]:
+        size += len(key) + len(value) + 4
+        if size > 65536:
+            raise _HTTPError(431, "Request headers exceed the configured limit.")
         name = key.decode("ascii").lower()
         field = value.decode("latin-1")
         if name in headers:
@@ -74,15 +78,7 @@ def _headers(scope: Scope) -> dict[str, str]:
     return headers
 
 
-def _decoded_header(value: str) -> str:
-    if value.startswith("=?base64?") and value.endswith("?="):
-        return base64.b64decode(value[9:-2], validate=True).decode("utf-8")
-    if any(not 32 <= ord(character) <= 126 and character != "\t" for character in value):
-        raise ValueError("Invalid HTTP routing header.")
-    return value
-
-
-def _validate_routing(request: Request, headers: Mapping[str, str]) -> None:
+def _validate_routing(request: Request, headers: Mapping[str, str], server: Server) -> None:
     if headers.get("mcp-method") != request.method:
         raise RPCError(HEADER_MISMATCH, "Mcp-Method does not match the request method.")
     names = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
@@ -90,13 +86,20 @@ def _validate_routing(request: Request, headers: Mapping[str, str]) -> None:
     if name_key is None:
         return
     supplied = headers.get("mcp-name")
-    expected = (request.params or {}).get(name_key)
+    params = request.params or {}
+    expected = params.get(name_key)
     try:
-        matches = supplied is not None and _decoded_header(supplied) == expected
+        matches = supplied is not None and decode_header_value(supplied) == expected
     except ValueError:
         matches = False
     if not matches:
         raise RPCError(HEADER_MISMATCH, "Mcp-Name does not match the request.")
+    if request.method == "tools/call" and isinstance(expected, str):
+        raw_arguments = params.get("arguments", {})
+        arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
+        for field in server.tool_routing(expected):
+            if not field.matches(headers.get(field.name), field.value_at(arguments)):
+                raise RPCError(HEADER_MISMATCH, "A tool routing header does not match the request.")
 
 
 async def _watch_disconnect(receive: Receive) -> None:
@@ -242,13 +245,18 @@ class HTTPApp:
             version == MODERN or (isinstance(meta, dict) and PROTOCOL_VERSION in meta)
             or "mcp-method" in headers
         )
-        try:
-            if modern:
-                if not isinstance(meta, dict) or version is None or meta.get(PROTOCOL_VERSION) != version:
+        if modern:
+            try:
+                if not isinstance(meta, dict) or not isinstance(meta.get(PROTOCOL_VERSION), str):
+                    raise RPCError(INVALID_PARAMS, "Missing MCP protocol version metadata.")
+                if version is None or meta[PROTOCOL_VERSION] != version:
                     raise RPCError(HEADER_MISMATCH, "Protocol version header and request metadata must agree.")
-                _validate_routing(message, headers)
                 context = modern_context(message)
-            else:
+                _validate_routing(message, headers, self.server)
+            except RPCError as error:
+                return 400, encode(error.response(message.id)), b"application/json"
+        try:
+            if not modern:
                 if version != LEGACY and not (version is None and message.method == "initialize"):
                     raise _HTTPError(400, "Unsupported MCP protocol version header.")
                 if message.method == "initialize":
@@ -261,7 +269,7 @@ class HTTPApp:
                 raise RPCError(INTERNAL_ERROR, "Response exceeded the configured limit.")
         except RPCError as error:
             status = 200
-            if modern and error.code in (HEADER_MISMATCH, UNSUPPORTED_VERSION):
+            if modern and error.code == MISSING_CLIENT_CAPABILITY:
                 status = 400
             elif modern and error.code == METHOD_NOT_FOUND:
                 status = 404
