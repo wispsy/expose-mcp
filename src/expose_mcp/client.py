@@ -108,6 +108,15 @@ class Client:
     async def read_resource(self, uri: str) -> JSONObject:
         return await self.request("resources/read", {"uri": uri})
 
+    async def subscribe_resource(self, uri: str) -> JSONObject:
+        return await self.request("resources/subscribe", {"uri": uri})
+
+    async def unsubscribe_resource(self, uri: str) -> JSONObject:
+        return await self.request("resources/unsubscribe", {"uri": uri})
+
+    async def set_log_level(self, level: str) -> JSONObject:
+        return await self.request("logging/setLevel", {"level": level})
+
     async def list_prompts(self, *, cursor: str | None = None) -> JSONObject:
         return await self._list("prompts/list", cursor)
 

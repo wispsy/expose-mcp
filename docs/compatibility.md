@@ -14,7 +14,7 @@ structured and text results, deadlines, authorization, and bounded requests.
 | [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Per-request metadata and server discovery | stdio and Streamable HTTP |
 | [Earlier revisions](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema) | Revision-specific legacy negotiation | Evaluate against consumer and fixture evidence |
 
-The stdio implementation qualifies ping, discovery or initialization, tool
+The stdio implementation qualifies legacy ping, discovery or initialization, tool
 listing and invocation, errors, and structured results in both directions with
 the reference Python SDK 2.3. The stream dispatcher supports concurrent calls,
 deadlines, cancellation and progress emission when the client supplies a token.
@@ -70,7 +70,8 @@ listener. Treat headers as untrusted input in application policies.
 | Prompt list/get and argument completion | Reference SDK stdio | Reference SDK stdio |
 | Paginated registrations | Reference SDK stdio | Reference SDK stdio |
 | Progress | In-process framed exchange when requested | In-process framed exchange when requested |
-| Resource updates and list-change notifications | Pending | Pending |
+| Resource updates and list-change notifications | Opt-in on framed stream connections | Modern subscription streams pending |
+| Structured logging notifications | Opt-in connection threshold | Opt-in request threshold on framed streams; feature deprecated |
 | Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | Multi-round-trip support pending |
 | OAuth and authorized remote hosting | Pending | Pending |
 
@@ -82,3 +83,11 @@ client answers only while an application request is active. Roots are supplied
 explicitly and do not grant filesystem access. The callback envelope validates
 the declared capability and basic request and result shapes. Applications must
 apply form validation before relying on submitted data.
+
+Set `legacy_notifications=True` on a server to opt into legacy resource
+subscriptions and list change notifications over stdio and local connections.
+The host may replace registrations and publish explicit resource updates.
+Each connection subscribes independently and its selections are released on
+disconnect. Set `stream_logging=True` to opt into structured logs. A legacy
+client selects a connection threshold, and a modern client opts in separately
+on each request using MCP metadata. These hooks are scoped to framed streams.

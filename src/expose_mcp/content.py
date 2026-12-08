@@ -193,19 +193,21 @@ class Content:
             capabilities["completions"] = {}
         return capabilities
 
+    def reader(self, uri: str) -> ReadResource | None:
+        resource = self.resources.get(uri)
+        if resource is not None:
+            return resource.read
+        candidates = [template for template in self.templates.values() if template.matches(uri)]
+        return candidates[0].read if len(candidates) == 1 else None
+
     async def read(self, context: RequestContext, params: JSONObject) -> JSONObject:
         uri = params.get("uri")
         if not isinstance(uri, str) or not _URI.match(uri):
             raise RPCError(INVALID_PARAMS, "Resource URI is required.")
-        resource = self.resources.get(uri)
-        if resource is None:
-            candidates = [template for template in self.templates.values() if template.matches(uri)]
-            if len(candidates) != 1:
-                code = RESOURCE_NOT_FOUND if context.revision == LEGACY else INVALID_PARAMS
-                raise RPCError(code, "Resource URI did not select one registered resource.", {"uri": uri})
-            handler = candidates[0].read
-        else:
-            handler = resource.read
+        handler = self.reader(uri)
+        if handler is None:
+            code = RESOURCE_NOT_FOUND if context.revision == LEGACY else INVALID_PARAMS
+            raise RPCError(code, "Resource URI did not select one registered resource.", {"uri": uri})
         return {"contents": [part.wire() for part in await _finish(handler(context, uri))]}
 
     async def get(self, context: RequestContext, params: JSONObject) -> JSONObject:
