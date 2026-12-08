@@ -35,3 +35,11 @@ jobs:
         run: |
           python -c "import glob, subprocess, sys; subprocess.check_call([sys.executable, '-m', 'pip', 'install', *glob.glob('dist/*.whl')])"
           python -m unittest discover -s tests -v
+
+      - name: Verify with Peaches
+        if: matrix.python == '3.14'
+        run: |
+          python -m pip install 'peaches @ https://files.pythonhosted.org/packages/c9/29/9243dabaadd745d0790da6e20b10948febd73f8918d7d72e8f33a46282f5/peaches-0.6.0-py3-none-any.whl#sha256=53ddf9e67feac76e56eea1b3653bd3a8441212095e8427e77001760297febf4f'
+          peaches check src tests scripts
+          peaches lint --profile wispsy-core-v1 src tests scripts
+          peaches test tests --backend unittest
