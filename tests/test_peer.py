@@ -80,6 +80,14 @@ class PeerTests(unittest.IsolatedAsyncioTestCase):
             await cancelled.wait()
             self.assertEqual(await client.request("ping"), {})
 
+    async def test_write_disconnect_has_the_public_connection_error(self):
+        class BrokenPipeChannel:
+            async def send(self, _frame):
+                raise BrokenPipeError
+
+        with self.assertRaises(ConnectionClosed):
+            await Peer(BrokenPipeChannel()).request("ping")
+
     async def test_eof_fails_pending_calls(self):
         incoming, outgoing = asyncio.Queue(), asyncio.Queue()
         peer = Peer(MemoryChannel(incoming, outgoing))

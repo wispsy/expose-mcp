@@ -71,7 +71,10 @@ class Peer:
         async with self._write_lock:
             if self._closed:
                 raise ConnectionClosed("The peer is closed.")
-            await self.channel.send(frame)
+            try:
+                await self.channel.send(frame)
+            except (ConnectionError, EOFError) as error:
+                raise ConnectionClosed("The peer disconnected during the write.") from error
 
     async def request(
         self, method: str, params: JSONObject | None = None, *, timeout: float | None = 30,
