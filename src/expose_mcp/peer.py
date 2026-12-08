@@ -14,6 +14,7 @@ from .rpc import (
 )
 
 _CANCEL = "notifications/cancelled"
+_NEGOTIATION_METHODS = {"initialize", "server/discover"}
 
 
 class Channel(Protocol):
@@ -70,7 +71,10 @@ class Peer:
         async with self._write_lock:
             if self._closed:
                 raise ConnectionClosed("The peer is closed.")
-            await self.channel.send(frame)
+            try:
+                await self.channel.send(frame)
+            except (ConnectionError, EOFError) as error:
+                raise ConnectionClosed("The peer disconnected during the write.") from error
 
     async def request(
         self, method: str, params: JSONObject | None = None, *, timeout: float | None = 30,
@@ -88,7 +92,7 @@ class Peer:
                 await self._send(Request(request_id, method, params))
                 message = await response
         except (TimeoutError, asyncio.CancelledError):
-            if method != "initialize" and not self._closed:
+            if method not in _NEGOTIATION_METHODS and not self._closed:
                 with suppress(ConnectionError, TimeoutError):
                     async with asyncio.timeout(0.25):
                         await self.notify(_CANCEL, {"requestId": request_id})
@@ -135,7 +139,7 @@ class Peer:
             if message.method == _CANCEL:
                 request_id = (message.params or {}).get("requestId")
                 active = self._active.get(request_id) if is_request_id(request_id) else None
-                if active is not None and active[0] != "initialize":
+                if active is not None and active[0] not in _NEGOTIATION_METHODS:
                     active[1].cancel()
             elif self.on_notification is not None:
                 await self.on_notification(message)
