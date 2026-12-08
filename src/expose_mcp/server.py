@@ -8,8 +8,10 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from secrets import token_urlsafe
 
 from .content import RESOURCE_NOT_FOUND, Content, Prompt, Resource, ResourceTemplate
+from .continuation import INPUT_METHODS, Continuation, InputRequired
 from .interaction import CLIENT_METHODS, check_input_request, check_input_response
 from .pagination import Pagination
 from .peer import Channel, ConnectionClosed, Peer
@@ -35,6 +37,9 @@ class RequestContext:
     notify: Notify | None = None
     _peer: Peer | None = field(default=None, repr=False, compare=False)
     log_level: str | None = None
+    principal: str | None = field(default=None, repr=False)
+    request_state: JSONValue = None
+    input_responses: dict[str, JSONObject] = field(default_factory=dict)
 
     def require_client_capability(self, capability: str) -> JSONObject:
         value = self.client_capabilities.get(capability)
@@ -89,12 +94,14 @@ class Server:
         instructions: str | None = None, resources: Iterable[Resource] = (),
         resource_templates: Iterable[ResourceTemplate] = (), prompts: Iterable[Prompt] = (),
         page_size: int = 100, legacy_notifications: bool = False, stream_logging: bool = False,
+        continuation_key: bytes | None = None,
     ) -> None:
         if not name or not version:
             raise ValueError("Server name and version are required.")
         self.name = name
         self.version = version
         self.instructions = instructions
+        self._continuation = Continuation(continuation_key)
         self._content = Content(resources, resource_templates, prompts)
         self._pagination = Pagination(page_size)
         self._legacy_notifications = legacy_notifications
@@ -194,6 +201,13 @@ class Server:
         """Dispatch a validated request from any supported transport."""
         method = request.method
         params = request.params or {}
+        if method in INPUT_METHODS and context.revision == MODERN and (
+            "requestState" in params or "inputResponses" in params
+        ):
+            if context.principal is None:
+                raise RPCError(INVALID_PARAMS, "A verified continuation principal is required.")
+            state, responses = self._continuation.resume(request, context.principal)
+            context = replace(context, request_state=state, input_responses=responses)
         if method == "ping" and context.revision == LEGACY:
             return {}
         if method == "server/discover" and context.revision == MODERN:
@@ -225,10 +239,29 @@ class Server:
             outcome = tool.handler(context, arguments)
             if inspect.isawaitable(outcome):
                 outcome = await outcome
-            result = outcome.wire()
-            return self._complete(result, cache=False) if context.revision == MODERN else result
+            result = outcome if isinstance(outcome, InputRequired) else outcome.wire()
+            return self._finish(request, context, result, cache=False)
         result, cache = await self._content.dispatch(method, context, params)
-        return self._complete(result, cache=cache) if context.revision == MODERN else result
+        return self._finish(request, context, result, cache=cache)
+
+    def _finish(
+        self, request: Request, context: RequestContext, result: JSONObject | InputRequired, *, cache: bool,
+    ) -> JSONObject:
+        if not isinstance(result, InputRequired):
+            return self._complete(result, cache=cache) if context.revision == MODERN else result
+        if context.revision != MODERN or context.principal is None:
+            raise RPCError(INVALID_PARAMS, "Multi-round input requires a modern authorized connection.")
+        inputs: JSONObject = {}
+        for identifier, entry in result.requests.items():
+            capability = context.require_client_capability(CLIENT_METHODS[entry.method])
+            arguments = entry.params or {}
+            check_input_request(entry.method, arguments, capability)
+            inputs[identifier] = {"method": entry.method, "params": arguments}
+        wire: JSONObject = {"resultType": "input_required",
+                            "requestState": self._continuation.sign(request, context.principal, result)}
+        if inputs:
+            wire["inputRequests"] = inputs
+        return wire
 
     def _page(
         self, request: Request, context: RequestContext, key: str, entries: list[JSONObject],
@@ -300,6 +333,7 @@ class _Connection:
         self.peer: Peer | None = None
         self.subscriptions: set[str] = set()
         self.log_level: str | None = None
+        self.principal = token_urlsafe(18)
 
     async def notification(self, message: Notification) -> None:
         if message.method == "notifications/initialized" and self.revision == LEGACY:
@@ -343,7 +377,7 @@ class _Connection:
         if self.revision == MODERN or modern or message.method == "server/discover":
             if self.revision == LEGACY:
                 raise RPCError(INVALID_REQUEST, "This connection already selected the legacy protocol.")
-            context = modern_context(message, notify)
+            context = replace(modern_context(message, notify), principal=self.principal)
             self.revision = MODERN
             if notify is not None:
                 context = self.server.stream_context(context, notify)

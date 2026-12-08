@@ -6,7 +6,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from types import MappingProxyType
 from typing import Any
@@ -38,7 +38,18 @@ class HTTPRequest:
     client: tuple[str, int] | None
 
 
-Authorizer = Callable[[HTTPRequest], Awaitable[bool]]
+@dataclass(frozen=True, slots=True)
+class HTTPGrant:
+    """An authorized, stable principal supplied by the application's policy."""
+
+    principal: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.principal, str) or not 1 <= len(self.principal) <= 512:
+            raise ValueError("An authorized principal must contain 1–512 characters.")
+
+
+Authorizer = Callable[[HTTPRequest], Awaitable[bool | HTTPGrant]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,8 +240,9 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
             allowed = await self.authorize(request)
         except Exception:
             allowed = False
-        if allowed is not True:
+        if allowed is not True and not isinstance(allowed, HTTPGrant):
             raise _HTTPError(401, "Request authorization required.")
+        principal = allowed.principal if isinstance(allowed, HTTPGrant) else None
         if request.method != "POST":
             raise _HTTPError(405, "Only POST is supported.")
         if "mcp-session-id" in headers and headers.get("mcp-protocol-version") != MODERN:
@@ -240,7 +252,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
             raise _HTTPError(415, "Expected application/json.")
         if not _allows_mcp(headers.get("accept", "")):
             raise _HTTPError(406, "Accept must include application/json and text/event-stream.")
-        return await self._dispatch(body, headers, receive)
+        return await self._dispatch(body, headers, receive, principal)
 
     async def _read_body(self, receive: Receive) -> bytes:
         buffer = bytearray()
@@ -256,7 +268,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
                 return bytes(buffer)
 
     async def _dispatch(
-        self, body: bytes, headers: Mapping[str, str], receive: Receive,
+        self, body: bytes, headers: Mapping[str, str], receive: Receive, principal: str | None,
     ) -> tuple[int, bytes, bytes | None] | _StreamPlan:
         try:
             message = parse(body)
@@ -281,7 +293,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
                     raise RPCError(INVALID_PARAMS, "Missing MCP protocol version metadata.")
                 if version is None or meta[PROTOCOL_VERSION] != version:
                     raise RPCError(HEADER_MISMATCH, "Protocol version header and request metadata must agree.")
-                context = modern_context(message)
+                context = replace(modern_context(message), principal=principal)
                 _validate_routing(message, headers, self.server)
             except RPCError as error:
                 return 400, encode(error.response(message.id)), b"application/json"
