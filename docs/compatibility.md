@@ -14,7 +14,14 @@ structured and text results, deadlines, authorization, and bounded requests.
 | [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Per-request metadata and server discovery | stdio and Streamable HTTP |
 | [Earlier revisions](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema) | Revision-specific legacy negotiation | Evaluate against consumer and fixture evidence |
 
-These are implementation targets. Support requires an explicit version entry,
+The stdio implementation qualifies ping, discovery or initialization, tool
+listing and invocation, errors, and structured results in both directions with
+the reference Python SDK 2.3. The stream dispatcher supports concurrent calls,
+deadlines, cancellation and progress emission when the client supplies a token.
+The standalone Python client exposes selection of either revision and an
+optional notification handler on the stdio connection.
+
+Beyond this tested subset, the table lists implementation targets. Support requires an explicit version entry,
 validation against the dated schema, and interoperability evidence for the
 applicable capability and transport. Experimental extensions require opt-in
 registration and their own evidence. Keep version-specific behavior at the
@@ -40,3 +47,16 @@ transport framing belong to Expose MCP. The application owns principals,
 authorization, tool selection, and execution effects. MCP HTTP authorization
 adds interoperable OAuth discovery and token requirements beyond a caller
 authorization callback. Reference SDKs are development-only.
+
+## Local Streamable HTTP profile
+
+The ASGI transport qualifies reference SDK 2.3 clients in both editions using
+stateless JSON POST responses. It requires an application authorization policy
+on every request, validates loopback Host and the Origin allowlist, checks
+modern version and routing headers, and caps request bytes and concurrent
+dispatch. Client disconnect cancels the associated cooperative handler.
+
+This profile covers standard method and name routing headers. Custom parameter
+routing, SSE, hosted OAuth, stateful legacy sessions, and an Expose MCP HTTP
+client require separate qualification. Keep the transport behind a loopback
+listener. Treat headers as untrusted input in application policies.

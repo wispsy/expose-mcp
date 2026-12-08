@@ -1,0 +1,28 @@
+[project]
+name = "expose-mcp"
+version = "0.1.0"
+description = "Typed Python applications exposed through the Model Context Protocol."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Ella Inng"}]
+maintainers = [{name = "wispsy"}]
+keywords = ["mcp", "json-rpc", "tools", "stdio", "asgi"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Source = "https://github.com/wispsy/expose-mcp"
+Issues = "https://github.com/wispsy/expose-mcp/issues"
+
+[build-system]
+requires = ["uv_build>=0.12.1,<0.14.0"]
+build-backend = "uv_build"
