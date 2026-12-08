@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
+from .continuation import InputRequired
 from .protocol import LEGACY
 from .rpc import INVALID_PARAMS, METHOD_NOT_FOUND, JSONObject, JSONValue, RPCError
 
@@ -83,8 +84,8 @@ class Completion:
         return payload
 
 
-ReaderResult = Sequence[ResourceContents]
-PromptResult = Sequence[PromptMessage]
+ReaderResult = Sequence[ResourceContents] | InputRequired
+PromptResult = Sequence[PromptMessage] | InputRequired
 ReadResource = Callable[["RequestContext", str], ReaderResult | Awaitable[ReaderResult]]
 GetPrompt = Callable[["RequestContext", dict[str, str]], PromptResult | Awaitable[PromptResult]]
 Complete = Callable[["RequestContext", str, str, dict[str, str]], Completion | Awaitable[Completion]]
@@ -200,7 +201,7 @@ class Content:
         candidates = [template for template in self.templates.values() if template.matches(uri)]
         return candidates[0].read if len(candidates) == 1 else None
 
-    async def read(self, context: RequestContext, params: JSONObject) -> JSONObject:
+    async def read(self, context: RequestContext, params: JSONObject) -> JSONObject | InputRequired:
         uri = params.get("uri")
         if not isinstance(uri, str) or not _URI.match(uri):
             raise RPCError(INVALID_PARAMS, "Resource URI is required.")
@@ -208,9 +209,12 @@ class Content:
         if handler is None:
             code = RESOURCE_NOT_FOUND if context.revision == LEGACY else INVALID_PARAMS
             raise RPCError(code, "Resource URI did not select one registered resource.", {"uri": uri})
-        return {"contents": [part.wire() for part in await _finish(handler(context, uri))]}
+        outcome = await _finish(handler(context, uri))
+        if isinstance(outcome, InputRequired):
+            return outcome
+        return {"contents": [part.wire() for part in outcome]}
 
-    async def get(self, context: RequestContext, params: JSONObject) -> JSONObject:
+    async def get(self, context: RequestContext, params: JSONObject) -> JSONObject | InputRequired:
         name = params.get("name")
         if not isinstance(name, str) or name not in self.prompts:
             raise RPCError(INVALID_PARAMS, "Unknown prompt.")
@@ -220,7 +224,10 @@ class Content:
         required = {argument.name for argument in prompt.arguments if argument.required}
         if arguments.keys() - names or required - arguments.keys():
             raise RPCError(INVALID_PARAMS, "Arguments do not match the prompt registration.")
-        result: JSONObject = {"messages": [msg.wire() for msg in await _finish(prompt.get(context, arguments))]}
+        outcome = await _finish(prompt.get(context, arguments))
+        if isinstance(outcome, InputRequired):
+            return outcome
+        result: JSONObject = {"messages": [msg.wire() for msg in outcome]}
         if prompt.description is not None:
             result["description"] = prompt.description
         return result
@@ -249,7 +256,7 @@ class Content:
         result = await _finish(handler(context, name, value, _arguments(values.get("arguments", {}))))
         return {"completion": result.wire()}
 
-    async def dispatch(self, method: str, context: RequestContext, params: JSONObject) -> tuple[JSONObject, bool]:
+    async def dispatch(self, method: str, context: RequestContext, params: JSONObject) -> tuple[JSONObject | InputRequired, bool]:
         if method == "resources/read" and (self.resources or self.templates):
             return await self.read(context, params), True
         if method == "prompts/get" and self.prompts:
