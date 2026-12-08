@@ -13,7 +13,10 @@ _METADATA = "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"
 _REQUIRED = frozenset({"fixture:read"})
 
 
-async def request(app, *, method="POST", path="/mcp", token=None, host="mcp.example.test", scheme="https", extra=()):
+async def request(
+    app, *, method="POST", path="/mcp", token=None, host="mcp.example.test",
+    scheme="https", extra=(), root_path="",
+):
     headers = [
         ("host", host), ("accept", "application/json, text/event-stream"),
         ("content-type", "application/json"), ("mcp-protocol-version", MODERN),
@@ -27,7 +30,7 @@ async def request(app, *, method="POST", path="/mcp", token=None, host="mcp.exam
         },
     }
     scope = {
-        "type": "http", "path": path, "method": method, "scheme": scheme,
+        "type": "http", "path": path, "root_path": root_path, "method": method, "scheme": scheme,
         "headers": [(name.encode("ascii"), value.encode("ascii")) for name, value in headers],
     }
     events = asyncio.Queue()
@@ -98,6 +101,25 @@ class ResourceAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(body)["result"]["structuredContent"], {"ready": True})
         self.assertEqual(len(dispatch), 1)
         self.assertTrue(dispatch[0])
+
+    async def test_mounted_resource_accepts_its_canonical_path(self):
+        resource = "https://mcp.example.test/service/mcp"
+
+        async def verify(_token):
+            return VerifiedAccessToken(_ISSUER, "person", frozenset({resource}), _REQUIRED, time.time() + 60)
+
+        server = Server("mounted", version="1", tools=[Tool(
+            "fixture", lambda _context, _arguments: ToolResult.structured({"ready": True}), {"type": "object"},
+        )])
+        app = OAuthResourceApp(
+            server, resource=resource, authorization_servers=[_ISSUER], verify_token=verify,
+            required_scopes=_REQUIRED, stream_responses=False,
+        )
+        status, _, body = await request(
+            app, path="/service/mcp", root_path="/service", token="Bearer fixture-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["result"]["structuredContent"], {"ready": True})
 
     async def test_rejects_non_https_and_ambiguous_resource_urls(self):
         async def verify(_token):
