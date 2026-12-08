@@ -1,0 +1,80 @@
+"""A small typed client for standard MCP tools."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from .local import connect_local
+from .peer import NotificationHandler, Peer, RequestHandler
+from .rpc import INVALID_REQUEST, JSONObject, RPCError
+from .server import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, MODERN, PROTOCOL_VERSION, Server
+
+
+class Client:
+    """Negotiate an MCP revision over an active message peer."""
+
+    def __init__(self, peer: Peer, *, name: str = "expose-mcp", version: str = "0.1.0") -> None:
+        self.peer = peer
+        self.identity: JSONObject = {"name": name, "version": version}
+        self.capabilities: JSONObject = {}
+        self.protocol_version: str | None = None
+
+    @classmethod
+    @asynccontextmanager
+    async def local(
+        cls, server: Server, *, revision: str = MODERN,
+        on_request: RequestHandler | None = None,
+        on_notification: NotificationHandler | None = None,
+    ) -> AsyncIterator[Client]:
+        """Connect to a local application and negotiate the selected revision."""
+        async with connect_local(
+            server, on_request=on_request, on_notification=on_notification,
+        ) as peer:
+            client = cls(peer)
+            await client.initialize(revision=revision)
+            yield client
+
+    async def initialize(self, *, revision: str = MODERN, timeout: float = 30) -> JSONObject:
+        if self.protocol_version is not None:
+            raise RuntimeError("The client is already initialized.")
+        if revision == MODERN:
+            result = await self.peer.request("server/discover", self._modern_params({}), timeout=timeout)
+            if not isinstance(result.get("supportedVersions"), list) or MODERN not in result["supportedVersions"]:
+                raise RPCError(INVALID_REQUEST, "Server did not confirm the selected protocol revision.")
+        elif revision == LEGACY:
+            result = await self.peer.request("initialize", {
+                "protocolVersion": LEGACY, "clientInfo": self.identity, "capabilities": self.capabilities,
+            }, timeout=timeout)
+            if result.get("protocolVersion") != LEGACY:
+                raise RPCError(INVALID_REQUEST, "Server selected an unsupported protocol revision.")
+            await self.peer.notify("notifications/initialized")
+        else:
+            raise ValueError("Unsupported MCP revision.")
+        self.protocol_version = revision
+        return result
+
+    def _modern_params(self, params: JSONObject) -> JSONObject:
+        meta = params.get("_meta", {})
+        if not isinstance(meta, dict):
+            raise ValueError("Request metadata must be an object.")
+        return {**params, "_meta": {
+            **meta, PROTOCOL_VERSION: MODERN, CLIENT_INFO: self.identity,
+            CLIENT_CAPABILITIES: self.capabilities,
+        }}
+
+    async def request(
+        self, method: str, params: JSONObject | None = None, *, timeout: float = 30,
+    ) -> JSONObject:
+        if self.protocol_version is None:
+            raise RuntimeError("Initialize the MCP client first.")
+        body = params or {}
+        if self.protocol_version == MODERN:
+            body = self._modern_params(body)
+        return await self.peer.request(method, body, timeout=timeout)
+
+    async def list_tools(self, *, cursor: str | None = None) -> JSONObject:
+        return await self.request("tools/list", {"cursor": cursor} if cursor is not None else {})
+
+    async def call_tool(self, name: str, arguments: JSONObject | None = None) -> JSONObject:
+        return await self.request("tools/call", {"name": name, "arguments": arguments or {}})
