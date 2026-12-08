@@ -243,6 +243,15 @@ class Server:
             result.update(cacheScope="private", ttlMs=0)
         return result
 
+    def stream_context(self, context: RequestContext, notify: Notify) -> RequestContext:
+        """Attach a stream writer and apply modern request-level log opt-in."""
+        level = context.log_level
+        if self._stream_logging and context.revision == MODERN and LOG_LEVEL in context.metadata:
+            level = context.metadata[LOG_LEVEL]
+            if not isinstance(level, str) or level not in LOG_LEVELS:
+                raise RPCError(INVALID_PARAMS, "Unknown MCP log level.")
+        return replace(context, notify=notify, log_level=level)
+
     def connection(self, channel: Channel) -> Peer:
         """Bind independent protocol negotiation to a stream transport."""
         state = _Connection(self)
@@ -336,11 +345,8 @@ class _Connection:
                 raise RPCError(INVALID_REQUEST, "This connection already selected the legacy protocol.")
             context = modern_context(message, notify)
             self.revision = MODERN
-            if self.server._stream_logging and LOG_LEVEL in context.metadata:
-                level = context.metadata[LOG_LEVEL]
-                if not isinstance(level, str) or level not in LOG_LEVELS:
-                    raise RPCError(INVALID_PARAMS, "Unknown MCP log level.")
-                context = replace(context, log_level=level)
+            if notify is not None:
+                context = self.server.stream_context(context, notify)
         else:
             if not self.ready and message.method != "ping":
                 raise RPCError(INVALID_REQUEST, "Initialize the MCP connection first.")

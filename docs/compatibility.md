@@ -59,8 +59,9 @@ dispatch. Client disconnect cancels the associated cooperative handler.
 This profile validates standard method and name routing headers and recognizes
 schema-defined `x-mcp-header` bindings for tools. The HTTP client qualifies
 legacy session, modern stateless, JSON and SSE exchanges against the Python
-reference server. The bundled ASGI server uses stateless JSON. Hosted OAuth,
-server SSE streams and resumable legacy sessions remain separate work. Keep the transport behind a loopback
+reference server. The bundled ASGI server uses stateless JSON by default and
+can stream request-scoped progress and logging over SSE. Hosted OAuth,
+long-lived subscription streams and resumable legacy sessions remain separate work. Keep the transport behind a loopback
 listener. Treat headers as untrusted input in application policies.
 
 ## Application capabilities
@@ -71,7 +72,7 @@ listener. Treat headers as untrusted input in application policies.
 | Resource list/read and resource templates | Reference SDK stdio | Reference SDK stdio |
 | Prompt list/get and argument completion | Reference SDK stdio | Reference SDK stdio |
 | Paginated registrations | Reference SDK stdio | Reference SDK stdio |
-| Progress | In-process framed exchange when requested | In-process framed exchange when requested |
+| Progress | In-process framed exchange and reference SDK over SSE | In-process framed exchange and reference SDK over SSE |
 | Resource updates and list-change notifications | Opt-in on framed stream connections | Modern subscription streams pending |
 | Structured logging notifications | Opt-in connection threshold | Opt-in request threshold on framed streams; feature deprecated |
 | Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | Multi-round-trip support pending |
