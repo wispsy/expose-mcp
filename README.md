@@ -66,9 +66,10 @@ receives the method, path, peer address and headers, and must return exactly
 `True` for each allowed request. Configure exact allowed browser origins when
 needed. With the default empty allowlist, requests with an Origin are rejected.
 
-The server returns JSON for MCP POSTs and uses bounded, independent requests
+The server returns JSON by default. Set `stream_responses=True` to use SSE for
+request-scoped progress and opted-in logging. Both profiles use bounded, independent requests
 for both revisions. This profile is for local hosts with application-owned
-authorization. Hosted OAuth, SSE responses and stateful legacy sessions remain
+authorization. Hosted OAuth, long-lived streams and stateful legacy sessions remain
 separate compatibility work.
 
 For an application in the same event loop, `async with Client.local(server) as
@@ -106,3 +107,30 @@ server = Server(
 
 A prompt or template can register a completion callback. Clients use
 `nextCursor` to fetch additional pages and treat cursor values as opaque.
+
+### Connect over HTTP
+
+`HTTPConnection` accepts a caller-owned HTTP exchange with an asynchronous
+response body. It accepts JSON and SSE responses and manages a legacy session
+ID when the server supplies one. Use a streaming exchange to receive events
+before the response ends. The optional Requ adapter uses buffered responses.
+
+```python
+from contextlib import aclosing
+
+from expose_mcp import Client, HTTPConnection, buffered_http_exchange
+from requ import AsyncClient
+
+
+async def run(endpoint: str) -> None:
+    async with AsyncClient(timeout=10, max_bytes=2_000_000) as http:
+        connection = HTTPConnection(endpoint, buffered_http_exchange(http))
+        async with aclosing(connection):
+            client = Client(connection)
+            await client.initialize()
+            print(await client.list_tools())
+```
+
+Install Requ separately on Python 3.14 or later for this example. The exchange
+must keep redirects disabled and apply the application's HTTP authorization
+policy. List tools before invoking an HTTP tool that declares routing fields.

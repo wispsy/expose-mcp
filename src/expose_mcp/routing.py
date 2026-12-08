@@ -96,3 +96,14 @@ def decode_header_value(value: str) -> str:
     ):
         raise ValueError("Invalid HTTP routing header.")
     return value
+
+
+def encode_header_value(value: str) -> str:
+    needs_encoding = (
+        value.strip(" \t") != value or (value.startswith(_SENTINEL) and value.endswith("?="))
+        or any(not 32 <= ord(character) <= 126 and character != "\t" for character in value)
+    )
+    if needs_encoding:
+        encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+        return f"{_SENTINEL}{encoded}?="
+    return value

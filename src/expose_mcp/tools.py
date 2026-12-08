@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import TYPE_CHECKING, get_args, get_origin, get_type_hints
 
+from .continuation import InputRequired
 from .routing import RoutingField, routing_fields
 from .rpc import JSONObject, JSONValue
 
@@ -46,7 +47,8 @@ class ToolResult:
         return payload
 
 
-ToolHandler = Callable[["RequestContext", JSONObject], ToolResult | Awaitable[ToolResult]]
+ToolOutcome = ToolResult | InputRequired
+ToolHandler = Callable[["RequestContext", JSONObject], ToolOutcome | Awaitable[ToolOutcome]]
 
 
 @dataclass(frozen=True, slots=True)

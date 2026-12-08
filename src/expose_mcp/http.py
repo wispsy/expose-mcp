@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from math import isfinite
 from types import MappingProxyType
 from typing import Any
@@ -16,6 +17,7 @@ from .rpc import (
     Notification, RPCError, Request, Result, encode, parse,
 )
 from .server import LEGACY, MODERN, PROTOCOL_VERSION, RequestContext, Server, legacy_metadata, modern_context
+from .sse import EventWriter
 
 Scope = Mapping[str, Any]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -36,7 +38,33 @@ class HTTPRequest:
     client: tuple[str, int] | None
 
 
-Authorizer = Callable[[HTTPRequest], Awaitable[bool]]
+@dataclass(frozen=True, slots=True)
+class HTTPGrant:
+    """An authorized, stable principal supplied by the application's policy."""
+
+    principal: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.principal, str) or not 1 <= len(self.principal) <= 512:
+            raise ValueError("An authorized principal must contain 1–512 characters.")
+
+
+Authorizer = Callable[[HTTPRequest], Awaitable[bool | HTTPGrant]]
+
+
+@dataclass(frozen=True, slots=True)
+class _StreamPlan:
+    request: Request
+    context: RequestContext
+
+
+def _rpc_status(error: RPCError, modern: bool) -> int:
+    if modern:
+        if error.code == MISSING_CLIENT_CAPABILITY:
+            return 400
+        if error.code == METHOD_NOT_FOUND:
+            return 404
+    return 200
 
 
 class _HTTPError(Exception):
@@ -120,7 +148,7 @@ def _allows_mcp(accept: str) -> bool:
 class HTTPApp:
     """A local MCP endpoint with independent authorization for every request.
 
-    All requests are stateless. Only POST and JSON responses are enabled.
+All requests are stateless. POST responses default to JSON and can opt into SSE.
     Application code owns the supplied authorization policy.
     """
 
@@ -129,6 +157,7 @@ class HTTPApp:
         allowed_origins: Collection[str] = (), path: str = "/mcp",
         request_timeout: float = 30, max_concurrency: int = 16,
         max_request_body_size: int = 1024 * 1024, max_response_body_size: int = 4 * 1024 * 1024,
+        stream_responses: bool = False,
     ) -> None:
         if not callable(authorize):
             raise ValueError("An explicit asynchronous authorizer is required.")
@@ -150,6 +179,7 @@ class HTTPApp:
         self.max_concurrency = max_concurrency
         self.max_request_body_size = max_request_body_size
         self.max_response_body_size = max_response_body_size
+        self.stream_responses = stream_responses
         self._active = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -167,21 +197,32 @@ class HTTPApp:
             await _respond(send, 503, b"Request capacity exceeded.", content_type=b"text/plain")
             return
         self._active += 1
+        writer = None
         try:
             try:
                 async with asyncio.timeout(self.request_timeout):
-                    status, body, media = await self._exchange(scope, receive)
-            except _Disconnected:
+                    outcome = await self._exchange(scope, receive)
+                    if isinstance(outcome, _StreamPlan):
+                        writer = EventWriter(send, self.max_response_body_size)
+                        await self._stream(outcome, writer, receive, send)
+                        return
+                    status, body, media = outcome
+            except (_Disconnected, OSError):
                 return
             except _HTTPError as error:
                 status, body, media = error.status, str(error).encode("utf-8"), b"text/plain"
             except TimeoutError:
+                if writer is not None and writer.started:
+                    with suppress(OSError):
+                        async with asyncio.timeout(1):
+                            await writer.finish()
+                    return
                 status, body, media = 504, b"Request deadline exceeded.", b"text/plain"
             await _respond(send, status, body, content_type=media)
         finally:
             self._active -= 1
 
-    async def _exchange(self, scope: Scope, receive: Receive) -> tuple[int, bytes, bytes | None]:
+    async def _exchange(self, scope: Scope, receive: Receive) -> tuple[int, bytes, bytes | None] | _StreamPlan:
         path = scope["path"]
         root = scope.get("root_path", "").rstrip("/")
         if root and path.startswith(root + "/"):
@@ -199,8 +240,9 @@ class HTTPApp:
             allowed = await self.authorize(request)
         except Exception:
             allowed = False
-        if allowed is not True:
+        if allowed is not True and not isinstance(allowed, HTTPGrant):
             raise _HTTPError(401, "Request authorization required.")
+        principal = allowed.principal if isinstance(allowed, HTTPGrant) else None
         if request.method != "POST":
             raise _HTTPError(405, "Only POST is supported.")
         if "mcp-session-id" in headers and headers.get("mcp-protocol-version") != MODERN:
@@ -210,7 +252,7 @@ class HTTPApp:
             raise _HTTPError(415, "Expected application/json.")
         if not _allows_mcp(headers.get("accept", "")):
             raise _HTTPError(406, "Accept must include application/json and text/event-stream.")
-        return await self._dispatch(body, headers, receive)
+        return await self._dispatch(body, headers, receive, principal)
 
     async def _read_body(self, receive: Receive) -> bytes:
         buffer = bytearray()
@@ -226,8 +268,8 @@ class HTTPApp:
                 return bytes(buffer)
 
     async def _dispatch(
-        self, body: bytes, headers: Mapping[str, str], receive: Receive,
-    ) -> tuple[int, bytes, bytes | None]:
+        self, body: bytes, headers: Mapping[str, str], receive: Receive, principal: str | None,
+    ) -> tuple[int, bytes, bytes | None] | _StreamPlan:
         try:
             message = parse(body)
         except RPCError as error:
@@ -251,7 +293,7 @@ class HTTPApp:
                     raise RPCError(INVALID_PARAMS, "Missing MCP protocol version metadata.")
                 if version is None or meta[PROTOCOL_VERSION] != version:
                     raise RPCError(HEADER_MISMATCH, "Protocol version header and request metadata must agree.")
-                context = modern_context(message)
+                context = replace(modern_context(message), principal=principal)
                 _validate_routing(message, headers, self.server)
             except RPCError as error:
                 return 400, encode(error.response(message.id)), b"application/json"
@@ -263,22 +305,39 @@ class HTTPApp:
                     legacy_metadata(params)
                     return 200, encode(Result(message.id, self.server._initialization())), b"application/json"
                 context = RequestContext(message.id, LEGACY, {}, None, meta if isinstance(meta, dict) else {})
+            if self.stream_responses:
+                return _StreamPlan(message, context)
             reply = await self._until_disconnect(message, context, receive)
             encoded = encode(Result(message.id, reply))
             if len(encoded) > self.max_response_body_size:
                 raise RPCError(INTERNAL_ERROR, "Response exceeded the configured limit.")
         except RPCError as error:
-            status = 200
-            if modern and error.code == MISSING_CLIENT_CAPABILITY:
-                status = 400
-            elif modern and error.code == METHOD_NOT_FOUND:
-                status = 404
-            return status, encode(error.response(message.id)), b"application/json"
+            return _rpc_status(error, modern), encode(error.response(message.id)), b"application/json"
         except (_Disconnected, _HTTPError):
             raise
         except Exception:
             return 200, encode(Error(message.id, INTERNAL_ERROR, "Internal error.")), b"application/json"
         return 200, encoded, b"application/json"
+
+    async def _stream(self, plan: _StreamPlan, writer: EventWriter, receive: Receive, send: Send) -> None:
+        request = plan.request
+        try:
+            context = self.server.stream_context(plan.context, writer.notify)
+            result = await self._until_disconnect(request, context, receive)
+            await writer.emit(Result(request.id, result))
+        except (_Disconnected, OSError):
+            raise
+        except Exception as error:
+            if not isinstance(error, RPCError):
+                error = RPCError(INTERNAL_ERROR, "Internal error.")
+            message = error.response(request.id)
+            if not writer.started:
+                status = _rpc_status(error, plan.context.revision == MODERN)
+                await _respond(send, status, encode(message), content_type=b"application/json")
+            else:
+                with suppress(RPCError):
+                    await writer.emit(message)
+        await writer.finish()
 
     async def _until_disconnect(
         self, message: Request, context: RequestContext, receive: Receive,

@@ -14,7 +14,7 @@ structured and text results, deadlines, authorization, and bounded requests.
 | [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Per-request metadata and server discovery | stdio and Streamable HTTP |
 | [Earlier revisions](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema) | Revision-specific legacy negotiation | Evaluate against consumer and fixture evidence |
 
-The stdio implementation qualifies ping, discovery or initialization, tool
+The stdio implementation qualifies legacy ping, discovery or initialization, tool
 listing and invocation, errors, and structured results in both directions with
 the reference Python SDK 2.3. The stream dispatcher supports concurrent calls,
 deadlines, cancellation and progress emission when the client supplies a token.
@@ -57,8 +57,11 @@ modern version and routing headers, and caps request bytes and concurrent
 dispatch. Client disconnect cancels the associated cooperative handler.
 
 This profile validates standard method and name routing headers and recognizes
-schema-defined `x-mcp-header` bindings for tools. SSE, hosted OAuth, stateful
-legacy sessions, and an Expose MCP HTTP client require separate qualification. Keep the transport behind a loopback
+schema-defined `x-mcp-header` bindings for tools. The HTTP client qualifies
+legacy session, modern stateless, JSON and SSE exchanges against the Python
+reference server. The bundled ASGI server uses stateless JSON by default and
+can stream request-scoped progress and logging over SSE. Hosted OAuth,
+long-lived subscription streams and resumable legacy sessions remain separate work. Keep the transport behind a loopback
 listener. Treat headers as untrusted input in application policies.
 
 ## Application capabilities
@@ -69,7 +72,34 @@ listener. Treat headers as untrusted input in application policies.
 | Resource list/read and resource templates | Reference SDK stdio | Reference SDK stdio |
 | Prompt list/get and argument completion | Reference SDK stdio | Reference SDK stdio |
 | Paginated registrations | Reference SDK stdio | Reference SDK stdio |
-| Progress | In-process framed exchange when requested | In-process framed exchange when requested |
-| Resource updates and list-change notifications | Pending | Pending |
-| Roots, sampling and elicitation | Pending | Multi-round-trip support pending |
+| Progress | In-process framed exchange and reference SDK over SSE | In-process framed exchange and reference SDK over SSE |
+| Resource updates and list-change notifications | Opt-in on framed stream connections | Modern subscription streams pending |
+| Structured logging notifications | Opt-in connection threshold | Opt-in request threshold on framed streams; feature deprecated |
+| Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | HMAC-bound multi-round interaction over framed streams and authorized HTTP |
 | OAuth and authorized remote hosting | Pending | Pending |
+
+On 2025-11-25 stdio and in-process connections, an application can opt into
+roots, basic sampling, and form elicitation with `ClientInputHandlers`.
+Handlers own eligibility, approval, and user-facing review. A server tool can
+use `RequestContext.request_input()` while processing a legacy call, and the
+client answers only while an application request is active. Roots are supplied
+explicitly and do not grant filesystem access. The callback envelope validates
+the declared capability and basic request and result shapes. Applications must
+apply form validation before relying on submitted data.
+
+Set `legacy_notifications=True` on a server to opt into legacy resource
+subscriptions and list change notifications over stdio and local connections.
+The host may replace registrations and publish explicit resource updates.
+Each connection subscribes independently and its selections are released on
+disconnect. Set `stream_logging=True` to opt into structured logs. A legacy
+client selects a connection threshold, and a modern client opts in separately
+on each request using MCP metadata. These hooks are scoped to framed streams.
+
+In MCP 2026-07-28, a tool, prompt or resource can return `InputRequired`. The
+client may supply application-approved inputs through `ClientInputHandlers`
+and retry with an opaque state token. The server verifies a five-minute HMAC
+token against the original method, arguments, and principal. HTTP deployments
+must return an `HTTPGrant` with an authenticated principal to use continuations.
+Use the same signing key across replicas that process retries. Keep secrets out
+of the state payload. An application issuing a one-time authorization must
+enforce single use itself.

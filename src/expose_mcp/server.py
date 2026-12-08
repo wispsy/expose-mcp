@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import suppress
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from secrets import token_urlsafe
 
-from .content import Content, Prompt, Resource, ResourceTemplate
+from .content import RESOURCE_NOT_FOUND, Content, Prompt, Resource, ResourceTemplate
+from .continuation import INPUT_METHODS, Continuation, InputRequired
+from .interaction import CLIENT_METHODS, check_input_request, check_input_response
 from .pagination import Pagination
-from .peer import Channel, Peer
-from .protocol import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, MODERN, PROTOCOL_VERSION, SERVER_INFO
+from .peer import Channel, ConnectionClosed, Peer
+from .protocol import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, LOG_LEVEL, LOG_LEVELS, MODERN, PROTOCOL_VERSION, SERVER_INFO
 from .routing import RoutingField
 from .rpc import (
     INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, MISSING_CLIENT_CAPABILITY, UNSUPPORTED_VERSION,
-    JSONObject, Notification, RPCError, Request, RequestID, is_request_id,
+    JSONObject, JSONValue, Notification, RPCError, Request, RequestID, is_request_id,
 )
 from .stdio import DEFAULT_MAX_FRAME, system_channel
 from .tools import Tool
@@ -30,6 +35,11 @@ class RequestContext:
     client_info: JSONObject | None
     metadata: JSONObject
     notify: Notify | None = None
+    _peer: Peer | None = field(default=None, repr=False, compare=False)
+    log_level: str | None = None
+    principal: str | None = field(default=None, repr=False)
+    request_state: JSONValue = None
+    input_responses: dict[str, JSONObject] = field(default_factory=dict)
 
     def require_client_capability(self, capability: str) -> JSONObject:
         value = self.client_capabilities.get(capability)
@@ -41,6 +51,30 @@ class RequestContext:
             MISSING_CLIENT_CAPABILITY, "The client did not offer the requested capability.",
             {"requiredCapabilities": {capability: {}}},
         )
+
+    async def request_input(
+        self, method: str, params: JSONObject | None = None, *, timeout: float = 30,
+    ) -> JSONObject:
+        """Request application-approved input during an active legacy stream call."""
+        if self.revision != LEGACY or self._peer is None or method not in CLIENT_METHODS:
+            raise RPCError(METHOD_NOT_FOUND, "Server-to-client requests require a legacy stream connection.")
+        capability = self.require_client_capability(CLIENT_METHODS[method])
+        arguments = params or {}
+        check_input_request(method, arguments, capability)
+        reply = await self._peer.request(method, arguments, timeout=timeout)
+        return check_input_response(method, reply)
+
+    async def log(self, level: str, data: JSONValue, *, logger: str | None = None) -> None:
+        """Emit an opted-in MCP structured log for this request."""
+        if level not in LOG_LEVELS:
+            raise ValueError("Unknown MCP log level.")
+        if self.notify is None or self.log_level is None:
+            return
+        if LOG_LEVELS.index(level) >= LOG_LEVELS.index(self.log_level):
+            params: JSONObject = {"level": level, "data": data}
+            if logger is not None:
+                params["logger"] = logger
+            await self.notify("notifications/message", params)
 
     async def progress(self, progress: int | float, *, total: int | float | None = None) -> None:
         token = self.metadata.get("progressToken")
@@ -59,26 +93,93 @@ class Server:
         self, name: str, *, version: str, tools: Iterable[Tool] = (),
         instructions: str | None = None, resources: Iterable[Resource] = (),
         resource_templates: Iterable[ResourceTemplate] = (), prompts: Iterable[Prompt] = (),
-        page_size: int = 100,
+        page_size: int = 100, legacy_notifications: bool = False, stream_logging: bool = False,
+        continuation_key: bytes | None = None,
     ) -> None:
         if not name or not version:
             raise ValueError("Server name and version are required.")
         self.name = name
         self.version = version
         self.instructions = instructions
+        self._continuation = Continuation(continuation_key)
         self._content = Content(resources, resource_templates, prompts)
         self._pagination = Pagination(page_size)
-        self._tools: dict[str, Tool] = {}
-        for tool in tools:
-            if tool.name in self._tools:
-                raise ValueError(f"Duplicate tool {tool.name!r}.")
-            self._tools[tool.name] = replace(tool)
+        self._legacy_notifications = legacy_notifications
+        self._stream_logging = stream_logging
+        self._legacy_connections: set[_Connection] = set()
+        self._tools = self._collect_tools(tools)
 
-    def capabilities(self) -> JSONObject:
+    @staticmethod
+    def _collect_tools(tools: Iterable[Tool]) -> dict[str, Tool]:
+        definitions: dict[str, Tool] = {}
+        for tool in tools:
+            if tool.name in definitions:
+                raise ValueError(f"Duplicate tool {tool.name!r}.")
+            definitions[tool.name] = replace(tool)
+        return definitions
+
+    def capabilities(self, *, stream_revision: str | None = None) -> JSONObject:
         capabilities = self._content.capabilities()
         if self._tools:
             capabilities["tools"] = {}
+        if stream_revision == LEGACY and self._legacy_notifications:
+            for name in ("tools", "resources", "prompts"):
+                capability = capabilities.get(name)
+                if isinstance(capability, dict):
+                    capability["listChanged"] = True
+                    if name == "resources":
+                        capability["subscribe"] = True
+        if stream_revision is not None and self._stream_logging:
+            capabilities["logging"] = {}
         return capabilities
+
+    async def _notify_legacy(self, method: str, params: JSONObject | None = None, *, uri: str | None = None) -> None:
+        async def deliver(state: _Connection) -> None:
+            if state.peer is not None:
+                with suppress(ConnectionClosed, TimeoutError):
+                    async with asyncio.timeout(1):
+                        await state.peer.notify(method, params)
+
+        if self._legacy_notifications:
+            targets = tuple(
+                state for state in self._legacy_connections if uri is None or uri in state.subscriptions
+            )
+            await asyncio.gather(*(deliver(state) for state in targets))
+
+    async def replace_tools(self, tools: Iterable[Tool]) -> None:
+        """Replace the selected tools and invalidate existing list cursors."""
+        definitions = self._collect_tools(tools)
+        had_tools = bool(self._tools)
+        self._tools = definitions
+        self._pagination = Pagination(self._pagination.page_size)
+        if had_tools:
+            await self._notify_legacy("notifications/tools/list_changed")
+
+    async def replace_content(
+        self, *, resources: Iterable[Resource] = (), resource_templates: Iterable[ResourceTemplate] = (),
+        prompts: Iterable[Prompt] = (),
+    ) -> None:
+        """Replace the resource and prompt registrations as one snapshot."""
+        content = Content(resources, resource_templates, prompts)
+        previous = self._content
+        retained = {
+            state: {uri for uri in state.subscriptions if content.reader(uri) is not None}
+            for state in self._legacy_connections
+        }
+        self._content = content
+        self._pagination = Pagination(self._pagination.page_size)
+        for state, subscriptions in retained.items():
+            state.subscriptions = subscriptions
+        if previous.resources or previous.templates:
+            await self._notify_legacy("notifications/resources/list_changed")
+        if previous.prompts:
+            await self._notify_legacy("notifications/prompts/list_changed")
+
+    async def resource_updated(self, uri: str) -> None:
+        """Notify legacy streams subscribed to an explicitly registered resource."""
+        if self._content.reader(uri) is None:
+            raise ValueError("Unknown resource URI.")
+        await self._notify_legacy("notifications/resources/updated", {"uri": uri}, uri=uri)
 
     def tool_routing(self, name: str) -> tuple[RoutingField, ...]:
         tool = self._tools.get(name)
@@ -87,9 +188,10 @@ class Server:
     def _identity(self) -> JSONObject:
         return {"name": self.name, "version": self.version}
 
-    def _initialization(self) -> JSONObject:
+    def _initialization(self, *, stream: bool = False) -> JSONObject:
         result: JSONObject = {
-            "protocolVersion": LEGACY, "serverInfo": self._identity(), "capabilities": self.capabilities(),
+            "protocolVersion": LEGACY, "serverInfo": self._identity(),
+            "capabilities": self.capabilities(stream_revision=LEGACY if stream else None),
         }
         if self.instructions is not None:
             result["instructions"] = self.instructions
@@ -99,11 +201,19 @@ class Server:
         """Dispatch a validated request from any supported transport."""
         method = request.method
         params = request.params or {}
+        if method in INPUT_METHODS and context.revision == MODERN and (
+            "requestState" in params or "inputResponses" in params
+        ):
+            if context.principal is None:
+                raise RPCError(INVALID_PARAMS, "A verified continuation principal is required.")
+            state, responses = self._continuation.resume(request, context.principal)
+            context = replace(context, request_state=state, input_responses=responses)
         if method == "ping" and context.revision == LEGACY:
             return {}
         if method == "server/discover" and context.revision == MODERN:
             result: JSONObject = {
-                "capabilities": self.capabilities(), "supportedVersions": [MODERN, LEGACY],
+                "capabilities": self.capabilities(stream_revision=MODERN if context.notify else None),
+                "supportedVersions": [MODERN, LEGACY],
                 "_meta": {SERVER_INFO: self._identity()}, "cacheScope": "private", "ttlMs": 0,
             }
             if self.instructions is not None:
@@ -129,10 +239,29 @@ class Server:
             outcome = tool.handler(context, arguments)
             if inspect.isawaitable(outcome):
                 outcome = await outcome
-            result = outcome.wire()
-            return self._complete(result, cache=False) if context.revision == MODERN else result
+            result = outcome if isinstance(outcome, InputRequired) else outcome.wire()
+            return self._finish(request, context, result, cache=False)
         result, cache = await self._content.dispatch(method, context, params)
-        return self._complete(result, cache=cache) if context.revision == MODERN else result
+        return self._finish(request, context, result, cache=cache)
+
+    def _finish(
+        self, request: Request, context: RequestContext, result: JSONObject | InputRequired, *, cache: bool,
+    ) -> JSONObject:
+        if not isinstance(result, InputRequired):
+            return self._complete(result, cache=cache) if context.revision == MODERN else result
+        if context.revision != MODERN or context.principal is None:
+            raise RPCError(INVALID_PARAMS, "Multi-round input requires a modern authorized connection.")
+        inputs: JSONObject = {}
+        for identifier, entry in result.requests.items():
+            capability = context.require_client_capability(CLIENT_METHODS[entry.method])
+            arguments = entry.params or {}
+            check_input_request(entry.method, arguments, capability)
+            inputs[identifier] = {"method": entry.method, "params": arguments}
+        wire: JSONObject = {"resultType": "input_required",
+                            "requestState": self._continuation.sign(request, context.principal, result)}
+        if inputs:
+            wire["inputRequests"] = inputs
+        return wire
 
     def _page(
         self, request: Request, context: RequestContext, key: str, entries: list[JSONObject],
@@ -147,11 +276,23 @@ class Server:
             result.update(cacheScope="private", ttlMs=0)
         return result
 
+    def stream_context(self, context: RequestContext, notify: Notify) -> RequestContext:
+        """Attach a stream writer and apply modern request-level log opt-in."""
+        level = context.log_level
+        if self._stream_logging and context.revision == MODERN and LOG_LEVEL in context.metadata:
+            level = context.metadata[LOG_LEVEL]
+            if not isinstance(level, str) or level not in LOG_LEVELS:
+                raise RPCError(INVALID_PARAMS, "Unknown MCP log level.")
+        return replace(context, notify=notify, log_level=level)
+
     def connection(self, channel: Channel) -> Peer:
         """Bind independent protocol negotiation to a stream transport."""
         state = _Connection(self)
-        peer = Peer(channel, on_request=state.request, on_notification=state.notification)
-        state.notify = peer.notify
+        peer = Peer(
+            channel, on_request=state.request, on_notification=state.notification,
+            on_close=lambda: self._legacy_connections.discard(state),
+        )
+        state.peer = peer
         return peer
 
 
@@ -189,33 +330,66 @@ class _Connection:
         self.ready = False
         self.client_capabilities: JSONObject = {}
         self.client_info: JSONObject | None = None
-        self.notify: Notify | None = None
+        self.peer: Peer | None = None
+        self.subscriptions: set[str] = set()
+        self.log_level: str | None = None
+        self.principal = token_urlsafe(18)
 
     async def notification(self, message: Notification) -> None:
         if message.method == "notifications/initialized" and self.revision == LEGACY:
             self.ready = True
+            if self.server._legacy_notifications:
+                self.server._legacy_connections.add(self)
+
+    def _legacy_control(self, method: str, params: JSONObject) -> JSONObject | None:
+        if self.server._stream_logging and method == "logging/setLevel":
+            level = params.get("level")
+            if not isinstance(level, str) or level not in LOG_LEVELS:
+                raise RPCError(INVALID_PARAMS, "Unknown MCP log level.")
+            self.log_level = level
+            return {}
+        if self.server._legacy_notifications and method in ("resources/subscribe", "resources/unsubscribe"):
+            uri = params.get("uri")
+            if not isinstance(uri, str):
+                raise RPCError(INVALID_PARAMS, "Resource URI is required.")
+            if method == "resources/unsubscribe":
+                self.subscriptions.discard(uri)
+            else:
+                if self.server._content.reader(uri) is None:
+                    raise RPCError(RESOURCE_NOT_FOUND, "Unknown resource URI.", {"uri": uri})
+                if len(self.subscriptions) >= 128 and uri not in self.subscriptions:
+                    raise RPCError(INVALID_PARAMS, "Resource subscription capacity exceeded.")
+                self.subscriptions.add(uri)
+            return {}
+        return None
 
     async def request(self, message: Request) -> JSONObject:
         params = message.params or {}
+        notify = self.peer.notify if self.peer is not None else None
         meta = params.get("_meta", {})
         if message.method == "initialize":
             if self.revision is not None:
                 raise RPCError(INVALID_REQUEST, "This connection already selected a protocol revision.")
             self.client_capabilities, self.client_info = legacy_metadata(params)
             self.revision = LEGACY
-            return self.server._initialization()
+            return self.server._initialization(stream=True)
         modern = isinstance(meta, dict) and PROTOCOL_VERSION in meta
         if self.revision == MODERN or modern or message.method == "server/discover":
             if self.revision == LEGACY:
                 raise RPCError(INVALID_REQUEST, "This connection already selected the legacy protocol.")
-            context = modern_context(message, self.notify)
+            context = replace(modern_context(message, notify), principal=self.principal)
             self.revision = MODERN
+            if notify is not None:
+                context = self.server.stream_context(context, notify)
         else:
             if not self.ready and message.method != "ping":
                 raise RPCError(INVALID_REQUEST, "Initialize the MCP connection first.")
+            controlled = self._legacy_control(message.method, params) if self.ready else None
+            if controlled is not None:
+                return controlled
             context = RequestContext(
                 message.id, LEGACY, deepcopy(self.client_capabilities), deepcopy(self.client_info),
-                meta if isinstance(meta, dict) else {}, self.notify,
+                meta if isinstance(meta, dict) else {}, notify, self.peer, self.log_level,
             )
         return await self.server.dispatch(message, context)
 

@@ -45,6 +45,7 @@ class Peer:
         *,
         on_request: RequestHandler | None = None,
         on_notification: NotificationHandler | None = None,
+        on_close: Callable[[], None] | None = None,
         max_in_flight: int = 32,
         max_incoming_requests: int = 100_000,
     ) -> None:
@@ -55,6 +56,7 @@ class Peer:
         self.channel = channel
         self.on_request = on_request
         self.on_notification = on_notification
+        self.on_close = on_close
         self.max_in_flight = max_in_flight
         self.max_incoming_requests = max_incoming_requests
         self._pending: dict[RequestID, asyncio.Future[Result | Error]] = {}
@@ -65,6 +67,10 @@ class Peer:
         self._closed = False
         self._write_lock = asyncio.Lock()
         self._read_task: asyncio.Task[None] | None = None
+
+    @property
+    def has_pending_requests(self) -> bool:
+        return any(not response.done() for response in self._pending.values())
 
     async def _send(self, message: Message) -> None:
         frame = encode(message)
@@ -186,3 +192,5 @@ class Peer:
                         task.cancel()
         finally:
             self._read_task = None
+            if self.on_close is not None:
+                self.on_close()
