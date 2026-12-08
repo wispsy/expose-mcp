@@ -3,7 +3,7 @@ import importlib.util
 import json
 import unittest
 
-from expose_mcp import LEGACY, MODERN, Server, function_tool
+from expose_mcp import LEGACY, MODERN, Server, Tool, ToolResult, function_tool
 from expose_mcp.http import HTTPApp
 from expose_mcp.server import CLIENT_CAPABILITIES, PROTOCOL_VERSION
 
@@ -87,6 +87,68 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["result"]["structuredContent"], {"result": "Ada"})
         self.assertEqual(calls, ["Ada"])
+
+    async def test_modern_metadata_and_legacy_methods_have_distinct_errors(self):
+        app = HTTPApp(Server("hello", version="1"), authorize=authorize)
+        modern_headers = {"mcp-protocol-version": MODERN, "mcp-method": "server/discover"}
+        request = modern("server/discover")
+        request["params"] = {}
+        status, body = await post(app, headers=modern_headers, data=request)
+        self.assertEqual((status, json.loads(body)["error"]["code"]), (400, -32602))
+        request["params"]["_meta"] = {PROTOCOL_VERSION: MODERN}
+        status, body = await post(app, headers=modern_headers, data=request)
+        self.assertEqual((status, json.loads(body)["error"]["code"]), (400, -32602))
+        status, body = await post(app, headers={**modern_headers, "mcp-method": "ping"}, data=modern("ping"))
+        self.assertEqual((status, json.loads(body)["error"]["code"]), (404, -32601))
+        status, body = await post(app, headers={"mcp-protocol-version": LEGACY, "mcp-method": "ping"}, data={
+            "jsonrpc": "2.0", "id": 2, "method": "ping",
+        })
+        self.assertEqual((status, json.loads(body)["result"]), (200, {}))
+
+    async def test_schema_defined_routing_is_verified_before_dispatch(self):
+        calls = []
+
+        def handler(_context, arguments):
+            calls.append(arguments)
+            return ToolResult.structured(arguments)
+
+        tool = Tool("route", handler, {"type": "object", "properties": {
+            "nested": {"type": "object", "properties": {
+                "team": {"type": "string", "x-mcp-header": "Team"},
+                "slot": {"type": "integer", "x-mcp-header": "Slot"},
+            }},
+        }})
+        app = HTTPApp(Server("routes", version="1", tools=[tool]), authorize=authorize)
+        request = modern("tools/call", name="route", arguments={"nested": {"team": "世界", "slot": 2}})
+        required = {
+            "mcp-protocol-version": MODERN, "mcp-method": "tools/call", "mcp-name": "route",
+            "mcp-param-team": "=?base64?5LiW55WM?=", "mcp-param-slot": "2.0",
+        }
+        for omitted in ("mcp-param-team", "mcp-param-slot"):
+            status, body = await post(app, headers={k: v for k, v in required.items() if k != omitted}, data=request)
+            self.assertEqual((status, json.loads(body)["error"]["code"]), (400, -32020))
+        wrong = {**required, "mcp-param-team": "=?base64?invalid!?="}
+        status, body = await post(app, headers=wrong, data=request)
+        self.assertEqual((status, json.loads(body)["error"]["code"]), (400, -32020))
+        self.assertEqual(calls, [])
+        status, body = await post(app, headers=required, data=request)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["result"]["structuredContent"], request["params"]["arguments"])
+        self.assertEqual(len(calls), 1)
+
+    def test_routing_schema_requires_unique_primitive_property_paths(self):
+        def handler(_context, _arguments):
+            return ToolResult.structured({})
+
+        with self.assertRaises(ValueError):
+            Tool("bad", handler, {"type": "object", "properties": {
+                "items": {"type": "array", "items": {"type": "string", "x-mcp-header": "nested"}},
+            }})
+        with self.assertRaises(ValueError):
+            Tool("bad", handler, {"type": "object", "properties": {
+                "one": {"type": "integer", "x-mcp-header": "Header"},
+                "two": {"type": "integer", "x-mcp-header": "header"},
+            }})
 
     async def test_capacity_and_disconnect_cancel_only_the_active_request(self):
         touched = asyncio.Event()

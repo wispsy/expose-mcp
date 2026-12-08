@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install build and metadata tools
+        run: python -m pip install uv twine
+      - name: Build release artifacts
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            git merge-base --is-ancestor HEAD origin/main
+            python scripts/qualify_release.py dist --tag "$GITHUB_REF_NAME" > SHA256SUMS
+          else
+            python scripts/qualify_release.py dist > SHA256SUMS
+          fi
+          python -m twine check --strict dist/*
+      - name: Verify isolated installs of both archives
+        run: |
+          for artifact in dist/*.whl dist/*.tar.gz; do
+            run_env="$(mktemp -d)"
+            uv venv --python 3.11 "$run_env"
+            uv pip install --python "$run_env/bin/python" "$artifact"
+            uv pip check --python "$run_env/bin/python"
+            "$run_env/bin/python" -I -c "from importlib.util import find_spec; import expose_mcp; assert find_spec('mcp') is None"
+            uv pip install --python "$run_env/bin/python" "mcp==2.3.0"
+            "$run_env/bin/python" -m unittest discover -s tests -v
+          done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run official loopback conformance scenarios
+        run: |
+          run_env="$(mktemp -d)"
+          uv venv --python 3.11 "$run_env"
+          uv pip install --python "$run_env/bin/python" dist/*.whl "uvicorn>=0.55.0,<0.57.0"
+          "$run_env/bin/python" scripts/qualify_http.py conformance-receipts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: conformance
+          path: conformance-receipts/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: distributions
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checksums
+          path: SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    needs: qualify
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/expose-mcp/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: checksums
+      - run: sha256sum --check ../SHA256SUMS
+        working-directory: dist
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33
