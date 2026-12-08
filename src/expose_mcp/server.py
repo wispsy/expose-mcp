@@ -10,19 +10,13 @@ from dataclasses import dataclass, replace
 from .content import Content, Prompt, Resource, ResourceTemplate
 from .pagination import Pagination
 from .peer import Channel, Peer
+from .protocol import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, MODERN, PROTOCOL_VERSION, SERVER_INFO
 from .rpc import (
     INVALID_PARAMS, INVALID_REQUEST, UNSUPPORTED_VERSION,
     JSONObject, Notification, RPCError, Request, RequestID, is_request_id,
 )
 from .stdio import DEFAULT_MAX_FRAME, system_channel
 from .tools import Tool
-
-LEGACY = "2025-11-25"
-MODERN = "2026-07-28"
-PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
-CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
-CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
-SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 
 Notify = Callable[[str, JSONObject], Awaitable[None]]
 

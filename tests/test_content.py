@@ -34,7 +34,7 @@ class ContentTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(result["cacheScope"], "private")
                     with self.assertRaises(RPCError) as unavailable:
                         await client.read_resource("notes://name/unselected")
-                    self.assertEqual(unavailable.exception.code, RESOURCE_NOT_FOUND)
+                    self.assertEqual(unavailable.exception.code, RESOURCE_NOT_FOUND if revision == LEGACY else INVALID_PARAMS)
 
     async def test_prompt_validation_and_completion(self):
         async with Client.local(content_server()) as client:

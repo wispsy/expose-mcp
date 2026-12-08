@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
+from .protocol import LEGACY
 from .rpc import INVALID_PARAMS, METHOD_NOT_FOUND, JSONObject, JSONValue, RPCError
 
 if TYPE_CHECKING:
@@ -200,7 +201,8 @@ class Content:
         if resource is None:
             candidates = [template for template in self.templates.values() if template.matches(uri)]
             if len(candidates) != 1:
-                raise RPCError(RESOURCE_NOT_FOUND, "Resource URI did not select one registered resource.", {"uri": uri})
+                code = RESOURCE_NOT_FOUND if context.revision == LEGACY else INVALID_PARAMS
+                raise RPCError(code, "Resource URI did not select one registered resource.", {"uri": uri})
             handler = candidates[0].read
         else:
             handler = resource.read
