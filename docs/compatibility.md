@@ -47,3 +47,16 @@ transport framing belong to Expose MCP. The application owns principals,
 authorization, tool selection, and execution effects. MCP HTTP authorization
 adds interoperable OAuth discovery and token requirements beyond a caller
 authorization callback. Reference SDKs are development-only.
+
+## Local Streamable HTTP profile
+
+The ASGI transport qualifies reference SDK 2.3 clients in both editions using
+stateless JSON POST responses. It requires an application authorization policy
+on every request, validates loopback Host and the Origin allowlist, checks
+modern version and routing headers, and caps request bytes and concurrent
+dispatch. Client disconnect cancels the associated cooperative handler.
+
+This profile covers standard method and name routing headers. Custom parameter
+routing, SSE, hosted OAuth, stateful legacy sessions, and an Expose MCP HTTP
+client require separate qualification. Keep the transport behind a loopback
+listener. Treat headers as untrusted input in application policies.
