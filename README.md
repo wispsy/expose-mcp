@@ -1,8 +1,58 @@
 # Expose MCP
 
-Expose MCP is a Python implementation of the Model Context Protocol. Its first
-milestone is a lightweight tools host for explicitly selected Python functions
-and capability catalogs.
+Expose typed Python functions as tools over the Model Context Protocol. Python
+3.11 or later. The core has no runtime dependencies.
 
-See the [implementation scope](docs/compatibility.md) for planned protocol
-revisions, component boundaries, and qualification requirements.
+## Run a stdio server
+
+Save as `hello.py`:
+
+```python
+import asyncio
+
+from expose_mcp import Server, function_tool, serve_stdio
+
+
+def greet(name: str) -> str:
+    """Greet someone by name."""
+    return f"Hello, {name}!"
+
+
+server = Server("hello", version="1.0", tools=[function_tool(greet)])
+asyncio.run(serve_stdio(server))
+```
+
+Set an MCP client's stdio command to the Python executable and pass the path to
+`hello.py`. Reserve stdout for protocol frames and send diagnostics to stderr.
+
+## Connect to a stdio server
+
+```python
+import asyncio
+import sys
+
+from expose_mcp import Client, connect_stdio
+
+
+async def main() -> None:
+    async with connect_stdio([sys.executable, "hello.py"]) as peer:
+        client = Client(peer)
+        await client.initialize()
+        print(await client.list_tools())
+        print(await client.call_tool("greet", {"name": "Ada"}))
+
+
+asyncio.run(main())
+```
+
+Pass `revision=LEGACY` to `initialize()` for a 2025-11-25 connection. The
+default uses discovery and per-request metadata (2026-07-28).
+
+`function_tool()` validates annotated arguments and results for JSON scalars,
+lists, and string-keyed dictionaries. An explicit `Tool` accepts schemas and
+a handler taking `RequestContext` and a JSON arguments object. The explicit
+handler owns validation and serialization, which lets existing typed catalogs
+supply their own implementations. Synchronous code runs on the event loop.
+Use async functions for I/O or arrange bounded thread offloading in the host.
+
+See [protocol coverage](docs/compatibility.md) for qualified behavior.

@@ -123,7 +123,12 @@ async def run_stdio(
     max_frame: int = DEFAULT_MAX_FRAME,
 ) -> None:
     """Serve a single MCP connection on system stdin and stdout."""
+    await Peer(
+        system_channel(max_frame), on_request=on_request, on_notification=on_notification,
+    ).run()
+
+
+def system_channel(max_frame: int = DEFAULT_MAX_FRAME) -> StandardChannel:
     if max_frame < 1:
         raise ValueError("A positive frame limit is required.")
-    channel = StandardChannel(sys.stdin.buffer, sys.stdout.buffer, max_frame)
-    await Peer(channel, on_request=on_request, on_notification=on_notification).run()
+    return StandardChannel(sys.stdin.buffer, sys.stdout.buffer, max_frame)
