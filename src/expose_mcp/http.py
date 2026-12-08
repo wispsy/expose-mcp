@@ -243,7 +243,7 @@ class HTTPApp:
         meta = params.get("_meta")
         modern = (
             version == MODERN or (isinstance(meta, dict) and PROTOCOL_VERSION in meta)
-            or "mcp-method" in headers
+            or (version != LEGACY and "mcp-method" in headers)
         )
         if modern:
             try:

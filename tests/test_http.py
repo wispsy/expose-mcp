@@ -100,7 +100,7 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, json.loads(body)["error"]["code"]), (400, -32602))
         status, body = await post(app, headers={**modern_headers, "mcp-method": "ping"}, data=modern("ping"))
         self.assertEqual((status, json.loads(body)["error"]["code"]), (404, -32601))
-        status, body = await post(app, headers={"mcp-protocol-version": LEGACY}, data={
+        status, body = await post(app, headers={"mcp-protocol-version": LEGACY, "mcp-method": "ping"}, data={
             "jsonrpc": "2.0", "id": 2, "method": "ping",
         })
         self.assertEqual((status, json.loads(body)["result"]), (200, {}))
