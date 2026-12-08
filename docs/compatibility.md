@@ -71,5 +71,14 @@ listener. Treat headers as untrusted input in application policies.
 | Paginated registrations | Reference SDK stdio | Reference SDK stdio |
 | Progress | In-process framed exchange when requested | In-process framed exchange when requested |
 | Resource updates and list-change notifications | Pending | Pending |
-| Roots, sampling and elicitation | Pending | Multi-round-trip support pending |
+| Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | Multi-round-trip support pending |
 | OAuth and authorized remote hosting | Pending | Pending |
+
+On 2025-11-25 stdio and in-process connections, an application can opt into
+roots, basic sampling, and form elicitation with `ClientInputHandlers`.
+Handlers own eligibility, approval, and user-facing review. A server tool can
+use `RequestContext.request_input()` while processing a legacy call, and the
+client answers only while an application request is active. Roots are supplied
+explicitly and do not grant filesystem access. The callback envelope validates
+the declared capability and basic request and result shapes. Applications must
+apply form validation before relying on submitted data.

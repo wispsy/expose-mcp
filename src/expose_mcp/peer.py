@@ -66,6 +66,10 @@ class Peer:
         self._write_lock = asyncio.Lock()
         self._read_task: asyncio.Task[None] | None = None
 
+    @property
+    def has_pending_requests(self) -> bool:
+        return any(not response.done() for response in self._pending.values())
+
     async def _send(self, message: Message) -> None:
         frame = encode(message)
         async with self._write_lock:

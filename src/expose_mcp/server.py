@@ -5,9 +5,10 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .content import Content, Prompt, Resource, ResourceTemplate
+from .interaction import CLIENT_METHODS, check_input_request, check_input_response
 from .pagination import Pagination
 from .peer import Channel, Peer
 from .protocol import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, MODERN, PROTOCOL_VERSION, SERVER_INFO
@@ -30,6 +31,7 @@ class RequestContext:
     client_info: JSONObject | None
     metadata: JSONObject
     notify: Notify | None = None
+    _peer: Peer | None = field(default=None, repr=False, compare=False)
 
     def require_client_capability(self, capability: str) -> JSONObject:
         value = self.client_capabilities.get(capability)
@@ -41,6 +43,18 @@ class RequestContext:
             MISSING_CLIENT_CAPABILITY, "The client did not offer the requested capability.",
             {"requiredCapabilities": {capability: {}}},
         )
+
+    async def request_input(
+        self, method: str, params: JSONObject | None = None, *, timeout: float = 30,
+    ) -> JSONObject:
+        """Request application-approved input during an active legacy stream call."""
+        if self.revision != LEGACY or self._peer is None or method not in CLIENT_METHODS:
+            raise RPCError(METHOD_NOT_FOUND, "Server-to-client requests require a legacy stream connection.")
+        capability = self.require_client_capability(CLIENT_METHODS[method])
+        arguments = params or {}
+        check_input_request(method, arguments, capability)
+        reply = await self._peer.request(method, arguments, timeout=timeout)
+        return check_input_response(method, reply)
 
     async def progress(self, progress: int | float, *, total: int | float | None = None) -> None:
         token = self.metadata.get("progressToken")
@@ -151,7 +165,7 @@ class Server:
         """Bind independent protocol negotiation to a stream transport."""
         state = _Connection(self)
         peer = Peer(channel, on_request=state.request, on_notification=state.notification)
-        state.notify = peer.notify
+        state.peer = peer
         return peer
 
 
@@ -189,7 +203,7 @@ class _Connection:
         self.ready = False
         self.client_capabilities: JSONObject = {}
         self.client_info: JSONObject | None = None
-        self.notify: Notify | None = None
+        self.peer: Peer | None = None
 
     async def notification(self, message: Notification) -> None:
         if message.method == "notifications/initialized" and self.revision == LEGACY:
@@ -197,6 +211,7 @@ class _Connection:
 
     async def request(self, message: Request) -> JSONObject:
         params = message.params or {}
+        notify = self.peer.notify if self.peer is not None else None
         meta = params.get("_meta", {})
         if message.method == "initialize":
             if self.revision is not None:
@@ -208,14 +223,14 @@ class _Connection:
         if self.revision == MODERN or modern or message.method == "server/discover":
             if self.revision == LEGACY:
                 raise RPCError(INVALID_REQUEST, "This connection already selected the legacy protocol.")
-            context = modern_context(message, self.notify)
+            context = modern_context(message, notify)
             self.revision = MODERN
         else:
             if not self.ready and message.method != "ping":
                 raise RPCError(INVALID_REQUEST, "Initialize the MCP connection first.")
             context = RequestContext(
                 message.id, LEGACY, deepcopy(self.client_capabilities), deepcopy(self.client_info),
-                meta if isinstance(meta, dict) else {}, self.notify,
+                meta if isinstance(meta, dict) else {}, notify, self.peer,
             )
         return await self.server.dispatch(message, context)
 
