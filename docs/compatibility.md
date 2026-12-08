@@ -2,11 +2,11 @@
 
 The Hidden Moves MCP adapter is distributed from the
 [Hidden Moves repository](https://github.com/wispsy/hidden-moves/tree/main/packages/hidden-moves-mcp).
-It currently uses MCP Python SDK 2.3 for typed tool descriptors and results,
-async handlers, stdio, and loopback Streamable HTTP. The HTTP integration
-exercises both legacy initialization and modern discovery. Migration must
-preserve explicit selection, aliases, annotations, argument validation,
-structured and text results, deadlines, authorization, and bounded requests.
+It uses Expose MCP for typed tool descriptors and results, async handlers,
+stdio, and loopback Streamable HTTP. The adapter preserves explicit selection,
+aliases, annotations, argument validation, structured and text results,
+deadlines, authorization, and bounded requests. Its interoperability tests use
+MCP Python SDK 2.3 to exercise legacy initialization and modern discovery.
 
 | MCP revision | Lifecycle | Target transports |
 | --- | --- | --- |
