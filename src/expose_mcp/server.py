@@ -7,9 +7,11 @@ from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 
+from .content import Content, Prompt, Resource, ResourceTemplate
+from .pagination import Pagination
 from .peer import Channel, Peer
 from .rpc import (
-    INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, UNSUPPORTED_VERSION,
+    INVALID_PARAMS, INVALID_REQUEST, UNSUPPORTED_VERSION,
     JSONObject, Notification, RPCError, Request, RequestID, is_request_id,
 )
 from .stdio import DEFAULT_MAX_FRAME, system_channel
@@ -49,13 +51,17 @@ class Server:
 
     def __init__(
         self, name: str, *, version: str, tools: Iterable[Tool] = (),
-        instructions: str | None = None,
+        instructions: str | None = None, resources: Iterable[Resource] = (),
+        resource_templates: Iterable[ResourceTemplate] = (), prompts: Iterable[Prompt] = (),
+        page_size: int = 100,
     ) -> None:
         if not name or not version:
             raise ValueError("Server name and version are required.")
         self.name = name
         self.version = version
         self.instructions = instructions
+        self._content = Content(resources, resource_templates, prompts)
+        self._pagination = Pagination(page_size)
         self._tools: dict[str, Tool] = {}
         for tool in tools:
             if tool.name in self._tools:
@@ -63,7 +69,10 @@ class Server:
             self._tools[tool.name] = replace(tool)
 
     def capabilities(self) -> JSONObject:
-        return {"tools": {}} if self._tools else {}
+        capabilities = self._content.capabilities()
+        if self._tools:
+            capabilities["tools"] = {}
+        return capabilities
 
     def _identity(self) -> JSONObject:
         return {"name": self.name, "version": self.version}
@@ -91,10 +100,14 @@ class Server:
                 result["instructions"] = self.instructions
             return self._complete(result, cache=False)
         if method == "tools/list" and self._tools:
-            if "cursor" in params:
-                raise RPCError(INVALID_PARAMS, "This tool catalog has no pagination cursors.")
-            result = {"tools": [self._tools[name].wire() for name in sorted(self._tools)]}
-            return self._complete(result, cache=True) if context.revision == MODERN else result
+            return self._page(request, context, "tools", [self._tools[name].wire() for name in sorted(self._tools)])
+        if self._content.resources or self._content.templates:
+            if method == "resources/list":
+                return self._page(request, context, "resources", [item.wire() for item in self._content.resources.values()])
+            if method == "resources/templates/list":
+                return self._page(request, context, "resourceTemplates", [item.wire() for item in self._content.templates.values()])
+        if method == "prompts/list" and self._content.prompts:
+            return self._page(request, context, "prompts", [item.wire() for item in self._content.prompts.values()])
         if method == "tools/call" and self._tools:
             name = params.get("name")
             arguments = params.get("arguments", {})
@@ -108,7 +121,14 @@ class Server:
                 outcome = await outcome
             result = outcome.wire()
             return self._complete(result, cache=False) if context.revision == MODERN else result
-        raise RPCError(METHOD_NOT_FOUND, "Unknown method.")
+        result, cache = await self._content.dispatch(method, context, params)
+        return self._complete(result, cache=cache) if context.revision == MODERN else result
+
+    def _page(
+        self, request: Request, context: RequestContext, key: str, entries: list[JSONObject],
+    ) -> JSONObject:
+        result = self._pagination.page(request.method, key, entries, request.params or {})
+        return self._complete(result, cache=True) if context.revision == MODERN else result
 
     @staticmethod
     def _complete(result: JSONObject, *, cache: bool) -> JSONObject:

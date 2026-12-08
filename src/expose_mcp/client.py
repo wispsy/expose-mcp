@@ -74,7 +74,33 @@ class Client:
         return await self.peer.request(method, body, timeout=timeout)
 
     async def list_tools(self, *, cursor: str | None = None) -> JSONObject:
-        return await self.request("tools/list", {"cursor": cursor} if cursor is not None else {})
+        return await self._list("tools/list", cursor)
+
+    async def _list(self, method: str, cursor: str | None) -> JSONObject:
+        return await self.request(method, {"cursor": cursor} if cursor is not None else {})
+
+    async def list_resources(self, *, cursor: str | None = None) -> JSONObject:
+        return await self._list("resources/list", cursor)
+
+    async def list_resource_templates(self, *, cursor: str | None = None) -> JSONObject:
+        return await self._list("resources/templates/list", cursor)
+
+    async def read_resource(self, uri: str) -> JSONObject:
+        return await self.request("resources/read", {"uri": uri})
+
+    async def list_prompts(self, *, cursor: str | None = None) -> JSONObject:
+        return await self._list("prompts/list", cursor)
+
+    async def get_prompt(self, name: str, arguments: JSONObject | None = None) -> JSONObject:
+        return await self.request("prompts/get", {"name": name, "arguments": arguments or {}})
+
+    async def complete(
+        self, ref: JSONObject, name: str, value: str, *, arguments: JSONObject | None = None,
+    ) -> JSONObject:
+        return await self.request("completion/complete", {
+            "ref": ref, "argument": {"name": name, "value": value},
+            "context": {"arguments": arguments or {}},
+        })
 
     async def call_tool(self, name: str, arguments: JSONObject | None = None) -> JSONObject:
         return await self.request("tools/call", {"name": name, "arguments": arguments or {}})
