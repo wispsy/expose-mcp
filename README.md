@@ -56,3 +56,21 @@ supply their own implementations. Synchronous code runs on the event loop.
 Use async functions for I/O or arrange bounded thread offloading in the host.
 
 See [protocol coverage](docs/compatibility.md) for qualified behavior.
+
+## Local Streamable HTTP
+
+`expose_mcp.http.HTTPApp(server, authorize=policy)` creates an ASGI application
+with a `/mcp` endpoint. Run it on loopback using an ASGI server such as
+[serve-asgi](https://github.com/wispsy/serve-asgi). The async authorization policy
+receives the method, path, peer address and headers, and must return exactly
+`True` for each allowed request. Configure exact allowed browser origins when
+needed. With the default empty allowlist, requests with an Origin are rejected.
+
+The server returns JSON for MCP POSTs and uses bounded, independent requests
+for both revisions. This profile is for local hosts with application-owned
+authorization. Hosted OAuth, SSE responses and stateful legacy sessions remain
+separate compatibility work.
+
+For an application in the same event loop, `async with Client.local(server) as
+client` opens a bounded in-process connection. It exercises the same request
+and response handling as stdio and closes outstanding requests on exit.

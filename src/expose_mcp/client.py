@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from .peer import Peer
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from .local import connect_local
+from .peer import NotificationHandler, Peer, RequestHandler
 from .rpc import INVALID_REQUEST, JSONObject, RPCError
-from .server import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, MODERN, PROTOCOL_VERSION
+from .server import CLIENT_CAPABILITIES, CLIENT_INFO, LEGACY, MODERN, PROTOCOL_VERSION, Server
 
 
 class Client:
@@ -15,6 +19,21 @@ class Client:
         self.identity: JSONObject = {"name": name, "version": version}
         self.capabilities: JSONObject = {}
         self.protocol_version: str | None = None
+
+    @classmethod
+    @asynccontextmanager
+    async def local(
+        cls, server: Server, *, revision: str = MODERN,
+        on_request: RequestHandler | None = None,
+        on_notification: NotificationHandler | None = None,
+    ) -> AsyncIterator[Client]:
+        """Connect to a local application and negotiate the selected revision."""
+        async with connect_local(
+            server, on_request=on_request, on_notification=on_notification,
+        ) as peer:
+            client = cls(peer)
+            await client.initialize(revision=revision)
+            yield client
 
     async def initialize(self, *, revision: str = MODERN, timeout: float = 30) -> JSONObject:
         if self.protocol_version is not None:
