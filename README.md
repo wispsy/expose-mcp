@@ -70,3 +70,7 @@ The server returns JSON for MCP POSTs and uses bounded, independent requests
 for both revisions. This profile is for local hosts with application-owned
 authorization. Hosted OAuth, SSE responses and stateful legacy sessions remain
 separate compatibility work.
+
+For an application in the same event loop, `async with Client.local(server) as
+client` opens a bounded in-process connection. It exercises the same request
+and response handling as stdio and closes outstanding requests on exit.
