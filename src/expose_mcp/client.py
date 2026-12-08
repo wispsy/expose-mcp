@@ -87,7 +87,7 @@ class Client:
         }}
 
     async def request(
-        self, method: str, params: JSONObject | None = None, *, timeout: float = 30,
+        self, method: str, params: JSONObject | None = None, *, timeout: float | None = 30,
     ) -> JSONObject:
         if self.protocol_version is None:
             raise RuntimeError("Initialize the MCP client first.")
@@ -153,6 +153,10 @@ class Client:
 
     async def list_prompts(self, *, cursor: str | None = None) -> JSONObject:
         return await self._list("prompts/list", cursor)
+
+    async def listen_notifications(self, notifications: JSONObject) -> JSONObject:
+        """Keep listening until the server closes the modern subscription or the caller cancels."""
+        return await self.request("subscriptions/listen", {"notifications": notifications}, timeout=None)
 
     async def get_prompt(self, name: str, arguments: JSONObject | None = None) -> JSONObject:
         return await self.request("prompts/get", {"name": name, "arguments": arguments or {}})

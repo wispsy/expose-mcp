@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from math import isfinite
@@ -49,7 +49,18 @@ class HTTPGrant:
             raise ValueError("An authorized principal must contain 1–512 characters.")
 
 
-Authorizer = Callable[[HTTPRequest], Awaitable[bool | HTTPGrant]]
+@dataclass(frozen=True, slots=True)
+class HTTPDenial:
+    status: int
+    challenge: str
+
+    def __post_init__(self) -> None:
+        if (self.status not in (401, 403) or not isinstance(self.challenge, str) or not self.challenge
+                or any(not 32 <= ord(letter) <= 126 for letter in self.challenge)):
+            raise ValueError("Invalid authorization challenge.")
+
+
+Authorizer = Callable[[HTTPRequest], Awaitable[bool | HTTPGrant | HTTPDenial]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,9 +79,10 @@ def _rpc_status(error: RPCError, modern: bool) -> int:
 
 
 class _HTTPError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, headers: Sequence[tuple[bytes, bytes]] = ()) -> None:
         super().__init__(message)
         self.status = status
+        self.headers = headers
 
 
 class _Disconnected(Exception):
@@ -79,12 +91,14 @@ class _Disconnected(Exception):
 
 async def _respond(
     send: Send, status: int, body: bytes = b"", *, content_type: bytes | None = None,
+    response_headers: Sequence[tuple[bytes, bytes]] = (),
 ) -> None:
     headers = [(b"content-length", str(len(body)).encode("ascii")), (b"cache-control", b"no-store")]
     if content_type is not None:
         headers.append((b"content-type", content_type))
-    if status == 405:
+    if status == 405 and not any(name == b"allow" for name, _ in response_headers):
         headers.append((b"allow", b"POST"))
+    headers.extend(response_headers)
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": body})
 
@@ -157,7 +171,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
         allowed_origins: Collection[str] = (), path: str = "/mcp",
         request_timeout: float = 30, max_concurrency: int = 16,
         max_request_body_size: int = 1024 * 1024, max_response_body_size: int = 4 * 1024 * 1024,
-        stream_responses: bool = False,
+        stream_responses: bool = False, trusted_https_host: str | None = None,
     ) -> None:
         if not callable(authorize):
             raise ValueError("An explicit asynchronous authorizer is required.")
@@ -180,6 +194,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
         self.max_request_body_size = max_request_body_size
         self.max_response_body_size = max_response_body_size
         self.stream_responses = stream_responses
+        self.trusted_https_host = trusted_https_host
         self._active = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -198,11 +213,14 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
             return
         self._active += 1
         writer = None
+        response_headers: Sequence[tuple[bytes, bytes]] = ()
         try:
             try:
-                async with asyncio.timeout(self.request_timeout):
+                async with asyncio.timeout(self.request_timeout) as deadline:
                     outcome = await self._exchange(scope, receive)
                     if isinstance(outcome, _StreamPlan):
+                        if outcome.request.method == "subscriptions/listen" and self.server.subscription_lifetime:
+                            deadline.reschedule(asyncio.get_running_loop().time() + self.server.subscription_lifetime + 5)
                         writer = EventWriter(send, self.max_response_body_size)
                         await self._stream(outcome, writer, receive, send)
                         return
@@ -211,6 +229,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
                 return
             except _HTTPError as error:
                 status, body, media = error.status, str(error).encode("utf-8"), b"text/plain"
+                response_headers = error.headers
             except TimeoutError:
                 if writer is not None and writer.started:
                     with suppress(OSError):
@@ -218,7 +237,7 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
                             await writer.finish()
                     return
                 status, body, media = 504, b"Request deadline exceeded.", b"text/plain"
-            await _respond(send, status, body, content_type=media)
+            await _respond(send, status, body, content_type=media, response_headers=response_headers)
         finally:
             self._active -= 1
 
@@ -230,8 +249,12 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
         if path != self.path:
             raise _HTTPError(404, "Unknown endpoint.")
         headers = _headers(scope)
-        if not _LOCAL_HOST.fullmatch(headers.get("host", "")):
-            raise _HTTPError(421, "Invalid host.")
+        host = headers.get("host", "").lower()
+        if self.trusted_https_host is None:
+            if not _LOCAL_HOST.fullmatch(host):
+                raise _HTTPError(421, "Invalid host.")
+        elif scope.get("scheme") != "https" or host != self.trusted_https_host:
+            raise _HTTPError(421, "Invalid host or transport security.")
         origin = headers.get("origin")
         if origin is not None and origin not in self.allowed_origins:
             raise _HTTPError(403, "Invalid origin.")
@@ -240,6 +263,11 @@ All requests are stateless. POST responses default to JSON and can opt into SSE.
             allowed = await self.authorize(request)
         except Exception:
             allowed = False
+        if isinstance(allowed, HTTPDenial):
+            raise _HTTPError(
+                allowed.status, "Request authorization required.",
+                headers=((b"www-authenticate", allowed.challenge.encode("ascii")),),
+            )
         if allowed is not True and not isinstance(allowed, HTTPGrant):
             raise _HTTPError(401, "Request authorization required.")
         principal = allowed.principal if isinstance(allowed, HTTPGrant) else None

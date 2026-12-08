@@ -69,8 +69,8 @@ needed. With the default empty allowlist, requests with an Origin are rejected.
 The server returns JSON by default. Set `stream_responses=True` to use SSE for
 request-scoped progress and opted-in logging. Both profiles use bounded, independent requests
 for both revisions. This profile is for local hosts with application-owned
-authorization. Hosted OAuth, long-lived streams and stateful legacy sessions remain
-separate compatibility work.
+authorization. Modern subscriptions can opt into long-lived SSE streams. The local profile
+keeps authorization application-owned.
 
 For an application in the same event loop, `async with Client.local(server) as
 client` opens a bounded in-process connection. It exercises the same request
@@ -134,3 +134,6 @@ async def run(endpoint: str) -> None:
 Install Requ separately on Python 3.14 or later for this example. The exchange
 must keep redirects disabled and apply the application's HTTP authorization
 policy. List tools before invoking an HTTP tool that declares routing fields.
+
+The [OAuth transport guide](docs/authorization.md) describes the optional
+HTTPS resource-server and public-client authorization profiles.

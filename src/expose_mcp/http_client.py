@@ -77,9 +77,10 @@ def buffered_http_exchange(client: BufferedHTTPClient) -> HTTPExchange:
 class HTTPStatusError(ConnectionError):
     """HTTP failure before a correlated MCP response was returned."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, www_authenticate: str | None = None) -> None:
         super().__init__(f"MCP endpoint returned HTTP {status}.")
         self.status = status
+        self.www_authenticate = www_authenticate
 
 
 async def _bounded(chunks: AsyncIterable[bytes], maximum: int) -> AsyncIterator[bytes]:
@@ -279,9 +280,9 @@ class HTTPConnection:
             async with asyncio.timeout(timeout):
                 headers = self._request_headers(request, revision)
                 async with self.exchange("POST", self.url, headers=headers, body=frame) as response:
-                    if response.status not in (200, 400, 404):
-                        raise HTTPStatusError(response.status)
                     received = {key.lower(): value for key, value in response.headers.items()}
+                    if response.status not in (200, 400, 404):
+                        raise HTTPStatusError(response.status, received.get("www-authenticate"))
                     media = received.get("content-type", "").partition(";")[0].strip().lower()
                     result = (await self._result(response, media, request, revision)).result
                     if method == "initialize" and "mcp-session-id" in received:
