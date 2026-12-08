@@ -74,3 +74,35 @@ separate compatibility work.
 For an application in the same event loop, `async with Client.local(server) as
 client` opens a bounded in-process connection. It exercises the same request
 and response handling as stdio and closes outstanding requests on exit.
+
+## Publish resources and prompts
+
+Pass `Resource`, `ResourceTemplate`, or `Prompt` registrations to `Server`.
+A resource reader returns one or more `ResourceContents` with text or bytes.
+A resource template advertises its URI template and supplies a predicate that
+selects the concrete URIs its reader accepts. Applications authorize resource
+access in their own readers. The transport does not open a resource URI.
+
+```python
+from expose_mcp import Prompt, PromptArgument, PromptMessage, Resource, ResourceContents, Server
+
+
+def read_note(_context, uri):
+    return [ResourceContents(uri, "A local note", "text/plain")]
+
+
+def greet(_context, arguments):
+    return [PromptMessage.text("user", f"Say hello to {arguments['name']}.")]
+
+
+server = Server(
+    "notes",
+    version="1",
+    resources=[Resource("notes://latest", "Latest note", read_note)],
+    prompts=[Prompt("greet", greet, (PromptArgument("name", required=True),))],
+    page_size=20,
+)
+```
+
+A prompt or template can register a completion callback. Clients use
+`nextCursor` to fetch additional pages and treat cursor values as opaque.
