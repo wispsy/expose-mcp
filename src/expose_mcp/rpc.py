@@ -89,13 +89,18 @@ def _finite_float(value: str) -> float:
     return number
 
 
+def decode_json(frame: bytes) -> JSONValue:
+    """Decode finite UTF-8 JSON and reject duplicate members."""
+    return json.loads(
+        frame.decode("utf-8"), object_pairs_hook=_unique_object,
+        parse_constant=_finite_constant, parse_float=_finite_float,
+    )
+
+
 def parse(frame: bytes) -> Message:
     """Decode one UTF-8 MCP message using the JSON-RPC 2.0 envelope."""
     try:
-        payload = json.loads(
-            frame.decode("utf-8"), object_pairs_hook=_unique_object,
-            parse_constant=_finite_constant, parse_float=_finite_float,
-        )
+        payload = decode_json(frame)
     except (ValueError, RecursionError) as error:
         raise RPCError(PARSE_ERROR, "Invalid UTF-8 JSON.") from error
     return from_object(payload)

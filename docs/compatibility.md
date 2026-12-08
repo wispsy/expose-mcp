@@ -60,8 +60,10 @@ This profile validates standard method and name routing headers and recognizes
 schema-defined `x-mcp-header` bindings for tools. The HTTP client qualifies
 legacy session, modern stateless, JSON and SSE exchanges against the Python
 reference server. The bundled ASGI server uses stateless JSON by default and
-can stream request-scoped progress and logging over SSE. Hosted OAuth,
-long-lived subscription streams and resumable legacy sessions remain separate work. Keep the transport behind a loopback
+can stream request-scoped progress and logging over SSE. The optional OAuth
+profile qualifies protected-resource and public-client flows with synthetic
+exchanges. Live provider qualification, long-lived subscription streams and
+resumable legacy sessions remain separate work. Keep the transport behind a loopback
 listener. Treat headers as untrusted input in application policies.
 
 ## Application capabilities
@@ -76,7 +78,7 @@ listener. Treat headers as untrusted input in application policies.
 | Resource updates and list-change notifications | Opt-in on framed stream connections | Modern subscription streams pending |
 | Structured logging notifications | Opt-in connection threshold | Opt-in request threshold on framed streams; feature deprecated |
 | Roots, sampling and elicitation | Explicit stream callbacks for roots, basic sampling and form elicitation | HMAC-bound multi-round interaction over framed streams and authorized HTTP |
-| OAuth and authorized remote hosting | Pending | Pending |
+| OAuth and authorized remote hosting | Protected resource and public-client flow tested with synthetic exchanges | Same authorization profile |
 
 On 2025-11-25 stdio and in-process connections, an application can opt into
 roots, basic sampling, and form elicitation with `ClientInputHandlers`.

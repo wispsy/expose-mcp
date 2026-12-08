@@ -134,3 +134,6 @@ async def run(endpoint: str) -> None:
 Install Requ separately on Python 3.14 or later for this example. The exchange
 must keep redirects disabled and apply the application's HTTP authorization
 policy. List tools before invoking an HTTP tool that declares routing fields.
+
+The [OAuth transport guide](docs/authorization.md) describes the optional
+HTTPS resource-server and public-client authorization profiles.
