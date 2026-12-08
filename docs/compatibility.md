@@ -57,8 +57,10 @@ modern version and routing headers, and caps request bytes and concurrent
 dispatch. Client disconnect cancels the associated cooperative handler.
 
 This profile validates standard method and name routing headers and recognizes
-schema-defined `x-mcp-header` bindings for tools. SSE, hosted OAuth, stateful
-legacy sessions, and an Expose MCP HTTP client require separate qualification. Keep the transport behind a loopback
+schema-defined `x-mcp-header` bindings for tools. The HTTP client qualifies
+legacy session, modern stateless, JSON and SSE exchanges against the Python
+reference server. The bundled ASGI server uses stateless JSON. Hosted OAuth,
+server SSE streams and resumable legacy sessions remain separate work. Keep the transport behind a loopback
 listener. Treat headers as untrusted input in application policies.
 
 ## Application capabilities

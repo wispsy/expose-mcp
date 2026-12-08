@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from .http_client import HTTPConnection
 from .interaction import CLIENT_METHODS, ClientInputHandlers
 from .local import connect_local
 from .peer import NotificationHandler, Peer, RequestHandler
@@ -16,7 +17,7 @@ class Client:
     """Negotiate an MCP revision over an active message peer."""
 
     def __init__(
-        self, peer: Peer, *, name: str = "expose-mcp", version: str = "0.1.0",
+        self, peer: Peer | HTTPConnection, *, name: str = "expose-mcp", version: str = "0.1.0",
         input_handlers: ClientInputHandlers | None = None,
     ) -> None:
         self.peer = peer
