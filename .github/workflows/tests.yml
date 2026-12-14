@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install --only-binary=:all: --require-hashes -r .ci/build.txt
+      - run: "python -m pip install --only-binary=:all: --require-hashes -r .ci/build.txt"
       - run: ev build --backend declared --dist dist .
       - name: Install the interoperability client
         run: python -m pip install 'mcp==2.3.0'
