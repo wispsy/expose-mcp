@@ -1,7 +1,32 @@
-# Expose MCP
+<table>
+  <tr>
+    <td valign="middle">
+      <img src="docs/assets/expose-mcp-avatar.png" width="75" alt="expose-mcp mark" />
+    </td>
+    <td valign="middle">
+      <h1>expose-mcp</h1>
+      <a href="docs/verification.md"><img src="https://img.shields.io/badge/CI-manual-lightgrey" alt="CI: manual" /></a>
+      <a href="https://pypi.org/project/expose-mcp/"><img src="https://img.shields.io/pypi/v/expose-mcp" alt="PyPI version" /></a>
+      <a href="#quickstart"><img src="https://img.shields.io/badge/Python-3.11%2B-blue" alt="Python 3.11+" /></a>
+    </td>
+  </tr>
+</table>
 
 Expose typed Python functions as tools over the Model Context Protocol. Python
 3.11 or later. The core has no runtime dependencies.
+
+## Quickstart
+
+```sh
+python -m pip install expose-mcp
+```
+
+Or in an existing evok project running on Python 3.12 or newer:
+
+```sh
+ev add expose-mcp
+ev install
+```
 
 ## Run a stdio server
 

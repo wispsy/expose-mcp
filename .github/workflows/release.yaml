@@ -2,8 +2,12 @@ name: Release
 
 on:
   workflow_dispatch:
-  release:
-    types: [published]
+    inputs:
+      publish:
+        description: Upload qualified distributions from the matching protected version tag
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +28,7 @@ jobs:
       - name: Build release artifacts
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build
-          if [ "$GITHUB_EVENT_NAME" = release ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
             git merge-base --is-ancestor HEAD origin/main
             python scripts/qualify_release.py dist --tag "$GITHUB_REF_NAME" > SHA256SUMS
           else
@@ -71,7 +75,7 @@ jobs:
 
   publish:
     needs: qualify
-    if: github.event_name == 'release'
+    if: inputs.publish && github.ref_type == 'tag' && github.ref_protected
     runs-on: ubuntu-latest
     environment:
       name: pypi
