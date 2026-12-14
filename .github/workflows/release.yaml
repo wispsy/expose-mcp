@@ -2,8 +2,12 @@ name: Release
 
 on:
   workflow_dispatch:
-  release:
-    types: [published]
+    inputs:
+      publish:
+        description: Upload qualified distributions from the matching protected version tag
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -20,11 +24,12 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install build and metadata tools
-        run: python -m pip install uv twine
+        run: "python -m pip install --only-binary=:all: --require-hashes -r .ci/build.txt"
+      - run: python -m pip install twine
       - name: Build release artifacts
         run: |
-          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build
-          if [ "$GITHUB_EVENT_NAME" = release ]; then
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ev build --backend declared --dist dist .
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
             git merge-base --is-ancestor HEAD origin/main
             python scripts/qualify_release.py dist --tag "$GITHUB_REF_NAME" > SHA256SUMS
           else
@@ -35,11 +40,11 @@ jobs:
         run: |
           for artifact in dist/*.whl dist/*.tar.gz; do
             run_env="$(mktemp -d)"
-            uv venv --python 3.11 "$run_env"
-            uv pip install --python "$run_env/bin/python" "$artifact"
-            uv pip check --python "$run_env/bin/python"
+            python -m venv "$run_env"
+            "$run_env/bin/python" -m pip install "$artifact"
+            "$run_env/bin/python" -m pip check
             "$run_env/bin/python" -I -c "from importlib.util import find_spec; import expose_mcp; assert find_spec('mcp') is None"
-            uv pip install --python "$run_env/bin/python" "mcp==2.3.0"
+            "$run_env/bin/python" -m pip install "mcp==2.3.0"
             "$run_env/bin/python" -m unittest discover -s tests -v
           done
       - uses: actions/setup-node@v4
@@ -48,8 +53,8 @@ jobs:
       - name: Run official loopback conformance scenarios
         run: |
           run_env="$(mktemp -d)"
-          uv venv --python 3.11 "$run_env"
-          uv pip install --python "$run_env/bin/python" dist/*.whl "uvicorn>=0.55.0,<0.57.0"
+          python -m venv "$run_env"
+          "$run_env/bin/python" -m pip install dist/*.whl "uvicorn>=0.55.0,<0.57.0"
           "$run_env/bin/python" scripts/qualify_http.py conformance-receipts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -71,7 +76,7 @@ jobs:
 
   publish:
     needs: qualify
-    if: github.event_name == 'release'
+    if: inputs.publish && github.ref_type == 'tag' && github.ref_protected
     runs-on: ubuntu-latest
     environment:
       name: pypi

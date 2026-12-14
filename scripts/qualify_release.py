@@ -50,8 +50,13 @@ def main() -> None:
             or headers["Requires-Python"] != ">=3.11"
             or headers["License-Expression"] != "MIT"
             or headers.get_all("Requires-Dist")
+            or headers["Description-Content-Type"] != "text/markdown"
+            or headers.get_payload(decode=True).decode("utf-8").strip() != (source / project["readme"]).read_text(encoding="utf-8").strip()
         ):
             raise ValueError("Release metadata differs from the dependency-free package contract.")
+
+    if metadata != source_metadata:
+        raise ValueError("Wheel and source metadata differ.")
 
     for artifact in (wheel_path, source_path):
         print(f"{hashlib.sha256(artifact.read_bytes()).hexdigest()}  {artifact.name}")
