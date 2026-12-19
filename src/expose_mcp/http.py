@@ -225,8 +225,6 @@ class HTTPApp:
                         await self._stream(outcome, writer, receive, send)
                         return
                     status, body, media = outcome
-            except (_Disconnected, OSError):
-                return
             except _HTTPError as error:
                 status, body, media = error.status, str(error).encode("utf-8"), b"text/plain"
                 response_headers = error.headers
@@ -237,6 +235,8 @@ class HTTPApp:
                             await writer.finish()
                     return
                 status, body, media = 504, b"Request deadline exceeded.", b"text/plain"
+            except (_Disconnected, OSError):
+                return
             await _respond(send, status, body, content_type=media, response_headers=response_headers)
         finally:
             self._active -= 1
