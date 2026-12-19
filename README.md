@@ -1,13 +1,13 @@
 <table>
   <tr>
     <td valign="middle">
-      <img src="docs/assets/expose-mcp-avatar.png" width="75" alt="expose-mcp mark" />
+      <img src="https://raw.githubusercontent.com/wispsy/expose-mcp/main/docs/assets/expose-mcp-avatar.png" width="75" alt="expose-mcp mark" />
     </td>
     <td valign="middle">
       <h1>expose-mcp</h1>
-      <a href="docs/verification.md"><img src="https://img.shields.io/badge/CI-manual-lightgrey" alt="CI: manual" /></a>
-      <a href="https://pypi.org/project/expose-mcp/"><img src="https://img.shields.io/pypi/v/expose-mcp" alt="PyPI version" /></a>
-      <a href="#quickstart"><img src="https://img.shields.io/badge/Python-3.11%2B-blue" alt="Python 3.11+" /></a>
+      <a href="https://github.com/wispsy/expose-mcp/actions/workflows/tests.yml"><img src="https://img.shields.io/badge/CI%20%F0%9F%8D%91-private-blue" alt="CI 🍑 | private" /></a>
+      <a href="https://pypi.org/project/expose-mcp/"><img src="https://img.shields.io/pypi/v/expose-mcp" alt="pypi | version" /></a>
+      <a href="#quickstart"><img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python | 3.11+" /></a>
     </td>
   </tr>
 </table>
@@ -21,7 +21,7 @@ Expose typed Python functions as tools over the Model Context Protocol. Python
 python -m pip install expose-mcp
 ```
 
-Or in an existing evok project running on Python 3.12 or newer:
+Or in a compatible [Evok](https://github.com/wispsy/evok) project:
 
 ```sh
 ev add expose-mcp
@@ -80,7 +80,7 @@ handler owns validation and serialization, which lets existing typed catalogs
 supply their own implementations. Synchronous code runs on the event loop.
 Use async functions for I/O or arrange bounded thread offloading in the host.
 
-See [protocol coverage](docs/compatibility.md) for qualified behavior.
+See [protocol coverage](https://github.com/wispsy/expose-mcp/blob/main/docs/compatibility.md) for qualified behavior.
 
 ## Local Streamable HTTP
 
@@ -160,5 +160,5 @@ Install Requ separately on Python 3.14 or later for this example. The exchange
 must keep redirects disabled and apply the application's HTTP authorization
 policy. List tools before invoking an HTTP tool that declares routing fields.
 
-The [OAuth transport guide](docs/authorization.md) describes the optional
+The [OAuth transport guide](https://github.com/wispsy/expose-mcp/blob/main/docs/authorization.md) describes the optional
 HTTPS resource-server and public-client authorization profiles.
